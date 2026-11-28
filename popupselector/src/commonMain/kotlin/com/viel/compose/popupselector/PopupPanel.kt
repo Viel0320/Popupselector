@@ -3,43 +3,50 @@ package com.viel.compose.popupselector
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.SubcomposeMeasureScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/** Non-snapshot mutable holder so writing cached layout values never schedules recomposition. */
+private class Ref<T>(var value: T)
+
+private enum class PanelSlot {
+    MeasureContent,
+    MeasureCount,
+    Content,
+}
 
 /**
  * Everything the expanded panel needs to render, captured once at the [PopupSelector] call site.
@@ -196,42 +203,118 @@ private fun PopupPanelLayout(
     val px = rememberMetricsPx(metrics)
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-
     val windowSize = windowSize()
 
-    // Anything that can change the intrinsic section widths must invalidate the cached
-    // measurement. The probe constraint is the consumed slice of the window size and metrics, so
-    // it — not its inputs — keys the cache. The width strategy does not affect intrinsic widths
-    // and deliberately stays out.
     val maxWrapWidthPx = safeContentWidthPx(windowSize.width.toFloat(), px.edgeMarginPx)
-    var measuredSections by remember(
-        context.items,
-        style.textStyle,
-        style.colors.content,
-        density,
-        maxWrapWidthPx,
-    ) { mutableStateOf<RowSectionWidths?>(null) }
-
-    if (measuredSections == null) {
-        PanelMeasurer(
-            items = context.items,
-            contentColor = style.colors.content,
-            textStyle = style.textStyle,
-            maxWrapWidthPx = maxWrapWidthPx,
-            onMeasured = { measuredSections = it },
-        )
+    val effectiveTextStyle = style.textStyle ?: context.contentContext.textStyle
+    // Only non-empty Wrap panels or item sets with count slots need per-section width measurement;
+    // MatchAnchor and Fixed panels without counts render as plain full-width rows.
+    val needsMeasurement = remember(layout.width, context.items) {
+        context.items.isNotEmpty() &&
+            (layout.width == PopupWidth.Wrap || context.items.any { it.count != null })
     }
 
     // Cross-platform safe-drawing insets. Under edge-to-edge these cover the status/navigation
     // bars, so the vertical clamping keeps the panel clear of them with no caller configuration;
-    // on platforms without insets they are zero and only the margins apply.
+    // on platforms without insets they are zero and only the margins apply. Read pixel values
+    // before remember because WindowInsets.safeDrawing keeps a stable object reference across
+    // inset changes.
     val safeDrawing = WindowInsets.safeDrawing
+    val safeDrawingTopPx = safeDrawing.getTop(density).toFloat()
+    val safeDrawingBottomPx = safeDrawing.getBottom(density).toFloat()
 
     val alignments = resolvePanelAlignments(
         layout = layout,
         ambientAlignment = LocalPopupAlignment.current,
         layoutDirection = layoutDirection,
     )
+    // Scoped to the current open session so per-frame anchor updates reuse the measured widths
+    // without carrying stale measurements across expand/collapse cycles.
+    val cachedSections = remember(
+        context.items,
+        effectiveTextStyle,
+        style.colors.content,
+        density,
+        maxWrapWidthPx,
+    ) { Ref<RowSectionWidths?>(null) }
+    val coroutineScope = rememberCoroutineScope()
+    // Incremented once after a synchronous probe pass so SubcomposeLayout runs a follow-up measure
+    // from the local ref and disposes the unused probe slots instead of keeping them in the tree.
+    var probeCleanupTick by remember { mutableIntStateOf(0) }
+
+    // Synchronous subcomposition resolves section widths in the same layout pass as the first
+    // expanded frame, avoiding an initial fallback-width frame jump while keeping the container
+    // full-screen even after the dismiss scrim is removed during collapse.
+    SubcomposeLayout(modifier = Modifier.fillMaxSize()) { constraints ->
+        @Suppress("UNUSED_EXPRESSION")
+        probeCleanupTick
+
+        val measuredSections = if (!needsMeasurement) {
+            null
+        } else {
+            cachedSections.value ?: measureRowSections(
+                items = context.items,
+                contentColor = style.colors.content,
+                textStyle = style.textStyle,
+                maxWrapWidthPx = maxWrapWidthPx,
+            ).also { measured ->
+                cachedSections.value = measured
+                coroutineScope.launch { probeCleanupTick++ }
+            }
+        }
+
+        // Relax min constraints (matching Box's default) so PopupMorphSurface is not stretched to
+        // fill the window while the scrim still fills max bounds via fillMaxSize().
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val panelPlaceables = subcompose(PanelSlot.Content) {
+            PopupPanelBody(
+                expanded = expanded,
+                anchor = anchor,
+                windowSize = windowSize,
+                alignments = alignments,
+                safeDrawingTopPx = safeDrawingTopPx,
+                safeDrawingBottomPx = safeDrawingBottomPx,
+                measuredSections = measuredSections,
+                px = px,
+                context = context,
+            )
+        }.map { it.measure(childConstraints) }
+
+        val layoutWidth = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            panelPlaceables.maxOfOrNull { it.width } ?: 0
+        }
+        val layoutHeight = if (constraints.hasBoundedHeight) {
+            constraints.maxHeight
+        } else {
+            panelPlaceables.maxOfOrNull { it.height } ?: 0
+        }
+        layout(layoutWidth, layoutHeight) {
+            panelPlaceables.forEach { it.place(0, 0) }
+        }
+    }
+}
+
+/** Resolves active geometry and emits the dismiss scrim plus morph surface once sections are ready. */
+@Composable
+private fun PopupPanelBody(
+    expanded: Boolean,
+    anchor: Rect,
+    windowSize: IntSize,
+    alignments: PanelAlignments,
+    safeDrawingTopPx: Float,
+    safeDrawingBottomPx: Float,
+    measuredSections: RowSectionWidths?,
+    px: PopupMetricsPx,
+    context: PanelContext,
+) {
+    val style = context.style
+    val layout = context.layout
+    val metrics = style.metrics
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val frozenPlacement = remember { Ref<PanelPlacement?>(null) }
 
     val placement = remember(
         anchor,
@@ -246,7 +329,8 @@ private fun PopupPanelLayout(
         layoutDirection,
         density,
         measuredSections,
-        safeDrawing,
+        safeDrawingTopPx,
+        safeDrawingBottomPx,
     ) {
         resolvePlacement(
             anchor = anchor,
@@ -265,21 +349,19 @@ private fun PopupPanelLayout(
             // row (the first enabled item) — the same row the cursor rests on, so the panel and
             // the cursor agree about where "the current row" is.
             defaultCentringRow = initialFocusIndex(context.items, context.selectedIndex),
-            safeDrawingTopPx = safeDrawing.getTop(density).toFloat(),
-            safeDrawingBottomPx = safeDrawing.getBottom(density).toFloat(),
+            safeDrawingTopPx = safeDrawingTopPx,
+            safeDrawingBottomPx = safeDrawingBottomPx,
         )
     }
 
     // Selecting an item collapses the panel and changes `selectedIndex` in the same frame, so the
-    // geometry from the last expanded frame is held for the duration of the collapse. Only the
-    // geometry is held — the selection stays live, because the item that has to fly home is the one
-    // the user just picked, not the one that was selected when the panel opened.
-    var frozenPlacement by remember { mutableStateOf<PanelPlacement?>(null) }
+    // geometry from the last expanded frame is held for the duration of the collapse. Storing it in
+    // a plain holder inside SideEffect avoids scheduling an extra recomposition while expanded.
     SideEffect {
-        if (expanded && frozenPlacement != placement) frozenPlacement = placement
+        if (expanded) frozenPlacement.value = placement
     }
     val activePlacement = resolveActivePlacement(
-        frozen = frozenPlacement,
+        frozen = frozenPlacement.value,
         expanded = expanded,
         placement = placement,
     )
@@ -290,19 +372,23 @@ private fun PopupPanelLayout(
         sections.clampedToContentArea(contentAreaPx, px.countSpacingPx)
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            // Tap-outside-to-dismiss surface. It is deliberately invisible to accessibility: an
-            // unlabelled full-screen clickable would otherwise shadow every row for screen readers,
-            // while dismissal remains available via Esc (the surface holds focus) and Back.
-            .clearAndSetSemantics { }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = context.onDismiss,
-            ),
-    )
+    // Remove the dismiss scrim as soon as collapse begins so touch events pass through to the
+    // underlying screen during the spring tail.
+    if (expanded) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                // Tap-outside-to-dismiss surface. It is deliberately invisible to accessibility: an
+                // unlabelled full-screen clickable would otherwise shadow every row for screen readers,
+                // while dismissal remains available via Esc (the surface holds focus) and Back.
+                .clearAndSetSemantics { }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = context.onDismiss,
+                ),
+        )
+    }
 
     PopupMorphSurface(
         expanded = expanded,
@@ -366,132 +452,82 @@ private fun resolvePanelAlignments(
 )
 
 /**
- * Measures the intrinsic width of each item section for aligned rows without compositing a visible
- * row.
- *
- * Two transparent probe columns — one per section — record every item's own section width, so the
- * reported [RowSectionWidths] carries both the shared maxima and the per-item widths the flying
- * selected row needs for its handover interpolation. With aligned sections the panel width is the
- * sum of the section maxima, not the widest row.
- *
- * The probes are fully transparent and carry no semantics, so they never participate in the
- * accessibility tree or produce visible frames.
+ * Synchronously measures each item's content and optional count slot via subcomposition without
+ * placing the probe nodes into the rendered tree.
  */
-@Composable
-private fun PanelMeasurer(
+private fun SubcomposeMeasureScope.measureRowSections(
     items: List<PopupItem>,
     contentColor: Color,
     textStyle: TextStyle?,
     maxWrapWidthPx: Float,
-    onMeasured: (RowSectionWidths) -> Unit,
-) {
-    val density = LocalDensity.current
-    val maxWrapWidth = with(density) { maxWrapWidthPx.toDp() }
-    val contentWidths = remember(items) {
-        mutableStateListOf<Float?>().apply { repeat(items.size) { add(null) } }
+): RowSectionWidths {
+    if (items.isEmpty()) {
+        return RowSectionWidths(contentWidthPx = 0f, countWidthPx = 0f)
     }
-    // Items without a count never compose a probe, so their width is finalized up front.
-    val countWidths = remember(items) {
-        mutableStateListOf<Float?>().apply {
-            repeat(items.size) { add(if (items[it].count == null) 0f else null) }
-        }
-    }
+    val probeConstraints = Constraints(
+        minWidth = 0,
+        maxWidth = maxWrapWidthPx.roundToInt().coerceAtLeast(0),
+        minHeight = 0,
+        maxHeight = Constraints.Infinity,
+    )
 
-    val probes: @Composable () -> Unit = {
-        Box(
-            modifier = Modifier
-                .alpha(0f)
-                .clearAndSetSemantics { },
-        ) {
-            SectionWidthProbe(
+    val contentMeasurables = subcompose(PanelSlot.MeasureContent) {
+        SectionProbeItems(
+            items = items,
+            contentColor = contentColor,
+            textStyle = textStyle,
+            slot = { it.content },
+        )
+    }
+    val contentWidths = contentMeasurables.map { it.measure(probeConstraints).width.toFloat() }
+
+    val countIndices = items.indices.filter { items[it].count != null }
+    val countWidths = MutableList(items.size) { 0f }
+    if (countIndices.isNotEmpty()) {
+        val countMeasurables = subcompose(PanelSlot.MeasureCount) {
+            SectionProbeItems(
                 items = items,
-                maxWrapWidth = maxWrapWidth,
                 contentColor = contentColor,
-                slot = { it.content },
-                onWidth = { index, widthPx -> contentWidths[index] = widthPx },
-            )
-            SectionWidthProbe(
-                items = items,
-                maxWrapWidth = maxWrapWidth,
-                contentColor = contentColor,
+                textStyle = textStyle,
                 slot = { it.count },
-                onWidth = { index, widthPx -> countWidths[index] = widthPx },
             )
         }
-    }
-
-    if (textStyle != null) {
-        ProvideTextStyle(textStyle) { probes() }
-    } else {
-        probes()
-    }
-
-    // Probe rows report through onGloballyPositioned, so the width lists are rewritten one row
-    // at a time before measurement completes. Reading them directly from composition would
-    // recompose the measurer on every write, and keying an effect on the list contents would
-    // restart — and re-run onMeasured — per write. derivedStateOf collapses that into a single
-    // boolean: this scope only recomposes when completion actually flips, and the effect fires
-    // once. One fire suffices, because onMeasured makes the caller set measuredSections, which
-    // unmounts this measurer and its probes entirely. remember(items) re-captures the fresh
-    // width lists when items change, and onMeasured goes through rememberUpdatedState because
-    // the effect may outlive the recomposition that supplied it.
-    val isAllMeasured by remember(items) {
-        derivedStateOf {
-            contentWidths.all { it != null } && countWidths.all { it != null }
-        }
-    }
-    val currentOnMeasured by rememberUpdatedState(onMeasured)
-    LaunchedEffect(isAllMeasured, items) {
-        if (isAllMeasured) {
-            val content = contentWidths.map { it ?: 0f }
-            val counts = countWidths.map { it ?: 0f }
-            currentOnMeasured(
-                RowSectionWidths(
-                    contentWidthPx = content.maxOrNull() ?: 0f,
-                    countWidthPx = counts.maxOrNull() ?: 0f,
-                    itemContentWidthsPx = content,
-                    itemCountWidthsPx = counts,
-                ),
-            )
-        }
-    }
-}
-
-/**
- * One transparent probe column recording every item's own width for a single section slot.
- *
- * Items whose [slot] is null (an item without a count, say) never compose a probe row; their
- * width keeps the finalized value the caller seeded.
- */
-@Composable
-private fun SectionWidthProbe(
-    items: List<PopupItem>,
-    maxWrapWidth: Dp,
-    contentColor: Color,
-    slot: (PopupItem) -> (@Composable RowScope.() -> Unit)?,
-    onWidth: (index: Int, widthPx: Float) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .wrapContentWidth()
-            .widthIn(max = maxWrapWidth),
-    ) {
-        items.forEachIndexed { index, item ->
-            val rowContent = slot(item) ?: return@forEachIndexed
-            Box(
-                modifier = Modifier
-                    .wrapContentWidth()
-                    .onGloballyPositioned { coordinates ->
-                        onWidth(index, coordinates.size.width.toFloat())
-                    },
-            ) {
-                CompositionLocalProvider(LocalContentColor provides contentColor) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = rowContent,
-                    )
-                }
+        countIndices.forEachIndexed { measurableIndex, itemIndex ->
+            countMeasurables.getOrNull(measurableIndex)?.let { measurable ->
+                countWidths[itemIndex] = measurable.measure(probeConstraints).width.toFloat()
             }
         }
+    }
+
+    return RowSectionWidths(
+        contentWidthPx = contentWidths.maxOrNull() ?: 0f,
+        countWidthPx = countWidths.maxOrNull() ?: 0f,
+        itemContentWidthsPx = contentWidths,
+        itemCountWidthsPx = countWidths,
+    )
+}
+
+@Composable
+private fun SectionProbeItems(
+    items: List<PopupItem>,
+    contentColor: Color,
+    textStyle: TextStyle?,
+    slot: (PopupItem) -> (@Composable RowScope.() -> Unit)?,
+) {
+    val emitRows: @Composable () -> Unit = {
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            items.forEach { item ->
+                val rowContent = slot(item) ?: return@forEach
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = rowContent,
+                )
+            }
+        }
+    }
+    if (textStyle != null) {
+        ProvideTextStyle(textStyle, content = emitRows)
+    } else {
+        emitRows()
     }
 }

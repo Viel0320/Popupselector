@@ -53,6 +53,27 @@ class PopupNavigationTest {
         assertEquals(1, nextFocusIndex(list, from = 1, moveDown = false))
     }
 
+    @Test
+    fun testNextFocusIndexFromUnselectedStartsAtEnds() {
+        val list = items(true, true, true)
+        assertEquals(0, nextFocusIndex(list, from = -1, moveDown = true))
+        assertEquals(2, nextFocusIndex(list, from = -1, moveDown = false))
+
+        val pair = items(true, true)
+        assertEquals(1, nextFocusIndex(pair, from = -1, moveDown = false))
+
+        val trailingDisabled = items(true, true, false)
+        assertEquals(1, nextFocusIndex(trailingDisabled, from = -1, moveDown = false))
+    }
+
+    @Test
+    fun testKeyboardCursorArrowUpWithoutSelectionLandsOnLastEnabled() {
+        val list = items(true, true, true)
+        val cursor = PopupKeyboardCursor(list, selectedIndex = null)
+        assertEquals(2, cursor.move(list, moveDown = false))
+        assertEquals(2, cursor.index)
+    }
+
     // endregion
 
     // region initialFocusIndex

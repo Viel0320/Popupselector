@@ -19,7 +19,9 @@ internal fun nextFocusIndex(
 ): Int? {
     if (items.isEmpty()) return null
     val step = if (moveDown) 1 else -1
-    var index = from
+    // Out-of-range starting indices (e.g. -1 when nothing is selected) enter from the leading or
+    // trailing end so arrow-up lands on the last enabled item instead of skipping it.
+    var index = if (from in items.indices) from else if (moveDown) -1 else items.size
     repeat(items.size) {
         index = (index + step + items.size) % items.size
         if (items[index].enabled) return index

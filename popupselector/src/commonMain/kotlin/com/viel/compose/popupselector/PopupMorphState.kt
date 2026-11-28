@@ -27,12 +27,18 @@ import androidx.compose.ui.window.PopupPositionProvider
 internal class PopupMorphState(initial: Float) {
     val fraction: Animatable<Float, *> = Animatable(initial)
 
+    // Cached once per state instance so passing it to child composables never breaks skipping.
+    private val fractionProvider: () -> Float = { fraction.value }
+
     /** Read callback for use inside `graphicsLayer` and `layout` lambdas. */
-    fun provider(): () -> Float = { fraction.value }
+    fun provider(): () -> Float = fractionProvider
 
     private var _isVisible by mutableStateOf(initial > 0f)
     val isVisible: Boolean
         get() = _isVisible
+
+    // Non-snapshot flag so focus changes during collapse never schedule recomposition.
+    var panelHasFocus: Boolean = false
 
     suspend fun animateTo(
         target: Float,
@@ -42,12 +48,11 @@ internal class PopupMorphState(initial: Float) {
         if (target > timing.visibleEpsilon) {
             _isVisible = true
         }
-        try {
-            fraction.animateTo(targetValue = target, animationSpec = animationSpec)
-        } finally {
-            if (target <= timing.visibleEpsilon) {
-                _isVisible = false
-            }
+        fraction.animateTo(targetValue = target, animationSpec = animationSpec)
+        // Hide only after a collapse settles normally; a cancelled collapse (e.g. reopened
+        // mid-flight) must stay visible so the panel host is not torn down and remounted.
+        if (target <= timing.visibleEpsilon) {
+            _isVisible = false
         }
     }
 }

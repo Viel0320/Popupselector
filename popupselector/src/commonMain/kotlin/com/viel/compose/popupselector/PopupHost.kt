@@ -80,6 +80,7 @@ class PopupOverlayHostState {
 
     /** Removes the entry owned by [owner], if any. */
     internal fun clearContent(owner: Any) {
+        if (entries.none { it.owner == owner }) return
         entries = entries.filterNot { it.owner == owner }
     }
 }

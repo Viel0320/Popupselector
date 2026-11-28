@@ -1170,6 +1170,36 @@ class PopupLayoutSpecTest {
         )
     }
 
+    @Test
+    fun testPlacementClampsHeightToSafeVerticalArea() {
+        // Explicit maxHeight larger than the safe area (window minus top/bottom insets) must be
+        // capped so the panel never overflows the bottom edge and maxScrollPx covers all rows.
+        val topInset = 100f
+        val bottomInset = 300f
+        val result = resolvePlacement(
+            anchor = Rect(100f, 200f, 300f, 240f),
+            windowSize = IntSize(800, 700),
+            rowCount = 20,
+            selectedIndex = null,
+            width = PopupWidth.MatchAnchor,
+            maxHeight = 500.dp,
+            verticalAlignment = PopupVerticalAlignment.Top,
+            horizontalAlignment = PopupHorizontalAlignment.Start,
+            metrics = metrics,
+            layoutDirection = LayoutDirection.Ltr,
+            density = density,
+            safeDrawingTopPx = topInset,
+            safeDrawingBottomPx = bottomInset,
+        )
+
+        val expectedSafeHeight = 700f - topInset - bottomInset
+        assertEquals(expectedSafeHeight, result.panelRect.height, absoluteTolerance = 0.5f)
+        assertTrue(result.panelRect.top >= topInset - 0.5f)
+        assertTrue(result.panelRect.bottom <= 700f - bottomInset + 0.5f)
+        val rawHeight = with(density) { contentHeightPx(20, metrics) }
+        assertEquals(rawHeight - expectedSafeHeight, result.maxScrollPx, absoluteTolerance = 0.5f)
+    }
+
     // endregion
 
     private fun assertEquals(expected: Float, actual: Float, absoluteTolerance: Float) {

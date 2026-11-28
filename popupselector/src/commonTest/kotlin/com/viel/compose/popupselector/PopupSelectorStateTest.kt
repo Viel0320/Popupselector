@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PopupSelectorStateTest {
@@ -130,5 +131,20 @@ class PopupSelectorStateTest {
 
         host.setContent(owner2, null)
         assertTrue(host.entries.isEmpty())
+    }
+
+    @Test
+    fun overlayHostState_clearUnknownOwnerKeepsEntriesReference() {
+        val host = PopupOverlayHostState()
+        host.setContent("owner1") { }
+        val before = host.entries
+        host.clearContent("unknown")
+        assertSame(before, host.entries)
+    }
+
+    @Test
+    fun morphState_providerReturnsStableReference() {
+        val morph = PopupMorphState(0f)
+        assertSame(morph.provider(), morph.provider())
     }
 }

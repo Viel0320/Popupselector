@@ -18,7 +18,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -27,22 +29,24 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -84,6 +88,9 @@ internal fun PopupMorphSurface(
     LaunchedEffect(expanded) {
         if (expanded) focusRequester.requestFocus()
     }
+    DisposableEffect(context.morph) {
+        onDispose { context.morph.panelHasFocus = false }
+    }
 
     /** Moves the keyboard cursor and scrolls just enough to keep it visible. */
     suspend fun moveFocus(moveDown: Boolean) {
@@ -106,16 +113,22 @@ internal fun PopupMorphSurface(
     Box(
         modifier = Modifier
             .focusRequester(focusRequester)
+            .onFocusChanged { context.morph.panelHasFocus = it.hasFocus }
             .focusTarget()
             .onKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                // Ignore keyboard input while collapsing so fading rows cannot be re-activated.
+                if (!expanded || event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
-                    Key.DirectionDown, Key.Tab -> {
+                    Key.DirectionDown -> {
                         coroutineScope.launch { moveFocus(moveDown = true) }
                         true
                     }
                     Key.DirectionUp -> {
                         coroutineScope.launch { moveFocus(moveDown = false) }
+                        true
+                    }
+                    Key.Tab -> {
+                        coroutineScope.launch { moveFocus(moveDown = !event.isShiftPressed) }
                         true
                     }
                     Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
@@ -125,7 +138,7 @@ internal fun PopupMorphSurface(
                         }
                         true
                     }
-                    Key.Escape -> {
+                    Key.Escape, Key.Back -> {
                         context.onDismiss()
                         true
                     }
@@ -149,7 +162,7 @@ internal fun PopupMorphSurface(
                     px.expandedElevationPx,
                     shadowFraction(f, timing.shadowStartFraction),
                 )
-                shape = RoundedCornerShape(px.cornerPx)
+                shape = px.cornerShape
                 clip = true
             }
             .then(context.surfaceModifier)
@@ -199,6 +212,7 @@ internal fun PopupMorphSurface(
             fractionProvider = fractionProvider,
             scrollState = scrollState,
             style = style,
+            px = px,
             sections = sections,
             onSelect = context.onSelect,
             onDismiss = context.onDismiss,
@@ -212,6 +226,7 @@ internal fun PopupMorphSurface(
                 placement = placement,
                 fractionProvider = fractionProvider,
                 style = style,
+                px = px,
                 sections = sections,
                 layoutDirection = LocalLayoutDirection.current,
                 scrollState = scrollState,
@@ -295,15 +310,14 @@ private fun PopupOptionList(
     fractionProvider: () -> Float,
     scrollState: ScrollState,
     style: PopupStyle,
+    px: PopupMetricsPx,
     sections: RowSectionWidths?,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val density = LocalDensity.current
     val metrics = style.metrics
     val timing = style.timing
-
-    val rowEnterTranslationPx = with(density) { metrics.rowEnterTranslation.toPx() }
+    val rowEnterTranslationPx = px.rowEnterTranslationPx
 
     // Adopt the placement's scroll offset once per expansion: the geometry resolved when the panel
     // opened assumed this offset, so the list has to start there for the flying selected row and
@@ -327,93 +341,97 @@ private fun PopupOptionList(
         verticalArrangement = Arrangement.spacedBy(metrics.rowVerticalSpacing),
     ) {
         items.forEachIndexed { index, item ->
-            val isSelected = index == selectedIndex
-            // The focus highlight doubles as the selection indicator before the handover, so
-            // with no selection it stays hidden until the keyboard cursor actually moves.
-            val isFocused = index == focusedIndex && focusIndicatorVisible
-            val orderFromOrigin = if (placement.opensDown) index else items.lastIndex - index
+            key(item.key ?: index) {
+                val isSelected = index == selectedIndex
+                // The focus highlight doubles as the selection indicator before the handover, so
+                // with no selection it stays hidden until the keyboard cursor actually moves.
+                val isFocused = index == focusedIndex && focusIndicatorVisible
+                val orderFromOrigin = if (placement.opensDown) index else items.lastIndex - index
 
-            Box(modifier = Modifier.fillMaxWidth().height(metrics.rowTouchTargetHeight)) {
-                // For the selected row the highlight layer follows the row content's handover gate:
-                // during the morph the flying row carries the highlight (travelling with the
-                // selection), so a highlight fading in early on this stationary slot would read as
-                // a second indicator moving independently of the selected item. Keyboard focus on
-                // a non-selected row rides the content layer instead, so it translates and fades
-                // with that row.
-                if (isFocused && isSelected) {
+                Box(modifier = Modifier.fillMaxWidth().height(metrics.rowTouchTargetHeight)) {
+                    // For the selected row the highlight layer follows the row content's handover gate:
+                    // during the morph the flying row carries the highlight (travelling with the
+                    // selection), so a highlight fading in early on this stationary slot would read as
+                    // a second indicator moving independently of the selected item. Keyboard focus on
+                    // a non-selected row rides the content layer instead, so it translates and fades
+                    // with that row.
+                    if (isFocused && isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    alpha = revealAlphaFor(
+                                        item = item,
+                                        alpha = revealAlpha(
+                                            fraction = fractionProvider().coerceIn(0f, 1f),
+                                            expanded = expanded,
+                                            isSelected = isSelected,
+                                            orderFromOrigin = orderFromOrigin,
+                                            timing = timing,
+                                        ),
+                                        metrics = metrics,
+                                    )
+                                }
+                                .then(Modifier.focusedRowBackground(style, px.cornerShape)),
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .matchParentSize()
                             .graphicsLayer {
-                                alpha = revealAlphaFor(
-                                    item = item,
-                                    alpha = revealAlpha(
-                                        fraction = fractionProvider().coerceIn(0f, 1f),
-                                        expanded = expanded,
-                                        isSelected = isSelected,
-                                        orderFromOrigin = orderFromOrigin,
-                                        opensDown = placement.opensDown,
-                                        timing = timing,
-                                    ),
-                                    metrics = metrics,
-                                )
-                            }
-                            .then(Modifier.focusedRowBackground(style)),
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .graphicsLayer {
-                            val f = fractionProvider().coerceIn(0f, 1f)
-                            val baseAlpha = revealAlpha(
-                                fraction = f,
-                                expanded = expanded,
-                                isSelected = isSelected,
-                                orderFromOrigin = orderFromOrigin,
-                                opensDown = placement.opensDown,
-                                timing = timing,
-                            )
-                            if (!isSelected && expanded) {
-                                val eased = revealProgress(
+                                val f = fractionProvider().coerceIn(0f, 1f)
+                                val baseAlpha = revealAlpha(
                                     fraction = f,
+                                    expanded = expanded,
+                                    isSelected = isSelected,
                                     orderFromOrigin = orderFromOrigin,
                                     timing = timing,
-                                    easing = FastOutSlowInEasing,
                                 )
-                                val dir = if (placement.opensDown) 1f else -1f
-                                translationY = (1f - eased) * rowEnterTranslationPx * dir
+                                if (!isSelected && expanded) {
+                                    val eased = revealProgress(
+                                        fraction = f,
+                                        orderFromOrigin = orderFromOrigin,
+                                        timing = timing,
+                                        easing = FastOutSlowInEasing,
+                                    )
+                                    val dir = if (placement.opensDown) 1f else -1f
+                                    translationY = (1f - eased) * rowEnterTranslationPx * dir
+                                }
+                                alpha = revealAlphaFor(item, baseAlpha, metrics)
                             }
-                            alpha = revealAlphaFor(item, baseAlpha, metrics)
-                        }
-                        // While collapsing, the fading rows leave the accessibility tree with
-                        // the surface; once collapsed the surface unmounts entirely.
-                        .then(if (expanded) Modifier else Modifier.clearAndSetSemantics { })
-                        .selectable(
-                            selected = isSelected,
-                            enabled = item.enabled,
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = if (selectedIndex != null) Role.RadioButton else Role.Button,
-                            onClick = {
-                                onSelect(index)
-                                onDismiss()
-                            },
+                            // While collapsing, the fading rows leave the accessibility tree with
+                            // the surface; once collapsed the surface unmounts entirely.
+                            .then(if (expanded) Modifier else Modifier.clearAndSetSemantics { })
+                            .selectable(
+                                selected = isSelected,
+                                enabled = expanded && item.enabled,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = if (selectedIndex != null) Role.RadioButton else Role.Button,
+                                onClick = {
+                                    onSelect(index)
+                                    onDismiss()
+                                },
+                            )
+                            .then(
+                                if (isFocused && !isSelected) {
+                                    Modifier.focusedRowBackground(style, px.cornerShape)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = metrics.rowHorizontalPadding),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        PopupRowContent(
+                            item = item,
+                            contentColor = if (isSelected) selectedRowContentColor(style) else style.colors.content,
+                            metrics = metrics,
+                            autoMarquee = style.autoMarquee,
+                            sections = sections,
                         )
-                        .then(
-                            if (isFocused && !isSelected) Modifier.focusedRowBackground(style) else Modifier
-                        )
-                        .padding(horizontal = metrics.rowHorizontalPadding),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    PopupRowContent(
-                        item = item,
-                        contentColor = if (isSelected) selectedRowContentColor(style) else style.colors.content,
-                        metrics = metrics,
-                        autoMarquee = style.autoMarquee,
-                        sections = sections,
-                    )
+                    }
                 }
             }
         }
@@ -425,8 +443,11 @@ private fun PopupOptionList(
  * colour and does not require a separate role in the colour scheme. Also used as the collapsed
  * trigger's press feedback.
  */
-internal fun Modifier.focusedRowBackground(style: PopupStyle): Modifier = this
-    .background(color = focusedRowHighlightColor(style), shape = RoundedCornerShape(style.metrics.corner))
+internal fun Modifier.focusedRowBackground(
+    style: PopupStyle,
+    shape: Shape = RoundedCornerShape(style.metrics.corner),
+): Modifier = this
+    .background(color = focusedRowHighlightColor(style), shape = shape)
 
 /** The [focusedRowBackground] fill, exposed so draw-based callers can reuse the same colour. */
 internal fun focusedRowHighlightColor(style: PopupStyle): Color =
@@ -478,7 +499,6 @@ private fun revealAlpha(
     expanded: Boolean,
     isSelected: Boolean,
     orderFromOrigin: Int,
-    opensDown: Boolean,
     timing: PopupTiming,
 ): Float {
     if (isSelected) {
@@ -508,13 +528,13 @@ private fun FlyingSelectedRow(
     placement: PanelPlacement,
     fractionProvider: () -> Float,
     style: PopupStyle,
+    px: PopupMetricsPx,
     sections: RowSectionWidths?,
     layoutDirection: LayoutDirection,
     scrollState: ScrollState,
 ) {
     val metrics = style.metrics
     val timing = style.timing
-    val px = rememberMetricsPx(metrics)
 
     val anchor = placement.anchorRect
     val panelRect = placement.panelRect
@@ -562,7 +582,7 @@ private fun FlyingSelectedRow(
             modifier = Modifier
                 .matchParentSize()
                 .graphicsLayer { alpha = if (expanded) 1f else fractionProvider().coerceIn(0f, 1f) }
-                .then(Modifier.focusedRowBackground(style)),
+                .then(Modifier.focusedRowBackground(style, px.cornerShape)),
         )
 
         FlyingRowContentSlot(
@@ -584,8 +604,8 @@ private fun FlyingSelectedRow(
  * other fraction read around the flying row, this one happens in composition on purpose:
  * `LocalContentColor` is consumed by arbitrary caller content at composition time, so the colour
  * lerp cannot live in a draw or layout lambda. The read is isolated to this slot so the resulting
- * per-frame recomposition during the morph stays scoped to the row content — the container layout,
- * the highlight layer and the surface itself keep reading the fraction in their own phases.
+ * per-frame recomposition during the morph stays scoped to the row content — and is skipped
+ * altogether when both endpoints use the same colour.
  */
 @Composable
 private fun FlyingRowContentSlot(
@@ -597,7 +617,21 @@ private fun FlyingRowContentSlot(
     fractionProvider: () -> Float,
     scrollState: ScrollState,
 ) {
-    val contentColor = flyingRowContentColor(style, fractionProvider())
+    val targetColor = selectedRowContentColor(style)
+    // Skip per-frame fraction reads in composition when the selected color matches the resting one.
+    val contentColor = if (targetColor == style.colors.content) {
+        targetColor
+    } else {
+        flyingRowContentColor(style, fractionProvider())
+    }
+    val flyingLayout = remember(selectedIndex, fractionProvider, geometry) {
+        RowSectionLayout.Flying(
+            itemIndex = selectedIndex,
+            morphFraction = fractionProvider,
+            collapsedContentWidthPx = geometry.collapsedContentWidthPx,
+            rowContentWidthPx = geometry.rowContentWidthPx,
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -624,12 +658,7 @@ private fun FlyingRowContentSlot(
             metrics = style.metrics,
             autoMarquee = style.autoMarquee,
             sections = sections,
-            layout = RowSectionLayout.Flying(
-                itemIndex = selectedIndex,
-                morphFraction = fractionProvider,
-                collapsedContentWidthPx = geometry.collapsedContentWidthPx,
-                rowContentWidthPx = geometry.rowContentWidthPx,
-            ),
+            layout = flyingLayout,
         )
     }
 }

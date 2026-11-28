@@ -1,5 +1,7 @@
 package com.viel.compose.popupselector
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -24,6 +28,8 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
@@ -31,6 +37,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.text.TextStyle
 
@@ -990,6 +997,337 @@ class PopupPanelUiTest : BaseComposeUiTest() {
             rect.bottom - rect.top,
             absoluteTolerance = 0.5f,
             "the measured height must be the full chip height, not the visible slice",
+        )
+    }
+
+    @Test
+    fun collapsingPanelReleasesUnderlyingClicksAndIgnoresKeyboard() = runComposeUiTest {
+        var expanded by mutableStateOf(false)
+        var selectCount = 0
+        var behindClicks = 0
+        val hostState = PopupOverlayHostState()
+
+        setContent {
+            PopupOverlayContainer(state = hostState) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(80.dp)
+                            .testTag("behind-button")
+                            .clickable { behindClicks++ },
+                    )
+                    PopupSelector(
+                        items = probeItems(),
+                        expanded = expanded,
+                        selectedIndex = 0,
+                        onExpandedChange = { expanded = it },
+                        onSelect = { selectCount++ },
+                        modifier = Modifier.testTag(anchorTag),
+                        collapsedContent = { AnchorLabel() },
+                        layout = fixedLayout(host = PopupHostPolicy.Overlay(hostState)),
+                    )
+                }
+            }
+        }
+
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        assertTrue(expanded)
+
+        // Collapse via a real row selection without letting the spring tail finish.
+        mainClock.autoAdvance = false
+        row(1).performClick()
+        mainClock.advanceTimeBy(48)
+        assertTrue(!expanded)
+        assertEquals(1, selectCount)
+        assertEquals(1, hostState.entries.size, "panel should still be mounted mid-collapse")
+
+        // Underlying controls must receive clicks immediately while the panel is fading out.
+        onNodeWithTag("behind-button").performClick()
+        mainClock.advanceTimeByFrame()
+        assertEquals(1, behindClicks, "collapsing scrim must not swallow clicks on underlying content")
+
+        // Keyboard activation while collapsing must not re-trigger selection.
+        onNodeWithTag(anchorTag).performKeyInput { pressKey(Key.Enter) }
+        mainClock.advanceTimeByFrame()
+        assertEquals(1, selectCount, "collapsing panel must ignore keyboard selection")
+
+        mainClock.autoAdvance = true
+        settle()
+        assertEquals(0, hostState.entries.size)
+    }
+
+    @Test
+    fun reopeningMidCollapseDoesNotUnmountPanelHost() = runComposeUiTest {
+        var expanded by mutableStateOf(false)
+        val hostState = PopupOverlayHostState()
+
+        setContent {
+            PopupOverlayContainer(state = hostState) {
+                PopupSelector(
+                    items = probeItems(),
+                    expanded = expanded,
+                    selectedIndex = 0,
+                    onExpandedChange = { expanded = it },
+                    onSelect = {},
+                    modifier = Modifier.testTag(anchorTag),
+                    collapsedContent = { AnchorLabel() },
+                    layout = fixedLayout(host = PopupHostPolicy.Overlay(hostState)),
+                )
+            }
+        }
+
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        assertEquals(1, hostState.entries.size)
+        val initialOwner = hostState.entries.single().owner
+
+        // Collapse halfway via runOnIdle so the snapshot applies before advancing frames, then
+        // reopen before the collapse finishes.
+        mainClock.autoAdvance = false
+        runOnIdle { expanded = false }
+        mainClock.advanceTimeBy(48)
+        assertEquals(1, hostState.entries.size, "panel should still be mounted mid-collapse")
+
+        runOnIdle { expanded = true }
+        mainClock.advanceTimeBy(48)
+        assertEquals(1, hostState.entries.size, "reopening mid-collapse must not unmount the host")
+        assertEquals(
+            initialOwner,
+            hostState.entries.single().owner,
+            "overlay owner must stay the same instead of tearing down and remounting",
+        )
+
+        mainClock.autoAdvance = true
+        settle()
+        assertEquals(1, hostState.entries.size)
+    }
+
+    @Test
+    fun wrapPanelRealignsCountsAcrossReopen() = runComposeUiTest {
+        var expanded by mutableStateOf(false)
+        val items = listOf(
+            textPopupItem(key = 0, label = "A", count = 1),
+            textPopupItem(key = 1, label = "A much longer label", count = 45),
+        )
+
+        setContent {
+            PopupOverlayContainer {
+                PopupSelector(
+                    items = items,
+                    expanded = expanded,
+                    selectedIndex = null,
+                    onExpandedChange = { expanded = it },
+                    onSelect = {},
+                    modifier = Modifier.testTag(anchorTag),
+                    layout = PopupLayout(width = PopupWidth.Wrap),
+                )
+            }
+        }
+
+        // First open -> collapse -> second open must keep aligned sections without losing width.
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        val firstCountRight = onNodeWithText("45", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot().right.value
+
+        runOnIdle { expanded = false }
+        settle()
+
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        val reopenedCountOne = onNodeWithText("1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val reopenedCountFortyFive = onNodeWithText("45", useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+        assertEquals(
+            firstCountRight,
+            reopenedCountFortyFive.right.value,
+            absoluteTolerance = 0.5f,
+            "reopened panel must preserve the same wrap width",
+        )
+        assertEquals(
+            reopenedCountOne.right.value,
+            reopenedCountFortyFive.right.value,
+            absoluteTolerance = 0.5f,
+            "counts must remain trailing-aligned after reopening",
+        )
+    }
+
+    @Test
+    fun shiftTabMovesCursorBackwardAndBackKeyDismissesOverlay() = runComposeUiTest {
+        var expanded by mutableStateOf(false)
+        var selected by mutableStateOf<Int?>(null)
+
+        setContent {
+            PopupOverlayContainer {
+                PopupSelector(
+                    items = probeItems(3),
+                    expanded = expanded,
+                    selectedIndex = selected,
+                    onExpandedChange = { expanded = it },
+                    onSelect = { selected = it },
+                    modifier = Modifier.testTag(anchorTag),
+                    collapsedContent = { AnchorLabel() },
+                    layout = fixedLayout(host = PopupHostPolicy.Overlay()),
+                )
+            }
+        }
+
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        assertTrue(expanded)
+
+        // Tab moves down (0 -> 1), Shift+Tab moves back up to 0.
+        onNodeWithTag(anchorTag).performKeyInput {
+            pressKey(Key.Tab)
+            pressKey(Key.Tab)
+            withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) }
+            pressKey(Key.Enter)
+        }
+        settle()
+        assertEquals(0, selected, "Shift+Tab must step backward to the previous enabled option")
+        assertTrue(!expanded)
+
+        // Reopen and dismiss via Back key.
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        assertTrue(expanded)
+
+        onNodeWithTag(anchorTag).performKeyInput { pressKey(Key.Back) }
+        settle()
+        assertTrue(!expanded, "Back key must dismiss an overlay-hosted panel")
+    }
+
+    @Test
+    fun dismissingPanelRestoresFocusToAnchor() = runComposeUiTest {
+        var expanded by mutableStateOf(false)
+
+        setContent {
+            PopupOverlayContainer {
+                PopupSelector(
+                    items = probeItems(3),
+                    expanded = expanded,
+                    selectedIndex = 0,
+                    onExpandedChange = { expanded = it },
+                    onSelect = {},
+                    modifier = Modifier.testTag(anchorTag),
+                    collapsedContent = { AnchorLabel() },
+                    layout = fixedLayout(host = PopupHostPolicy.Overlay()),
+                )
+            }
+        }
+
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        assertTrue(expanded)
+
+        onNodeWithTag(anchorTag).performKeyInput { pressKey(Key.Escape) }
+        settle()
+        assertTrue(!expanded)
+        onNodeWithText(anchorLabel).assertIsFocused()
+    }
+
+    @Test
+    fun collapsingPanelDoesNotStealFocusMovedDuringCollapse() = runComposeUiTest {
+        var expanded by mutableStateOf(false)
+        val otherFocusRequester = FocusRequester()
+
+        setContent {
+            PopupOverlayContainer {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(80.dp)
+                            .testTag("other-focusable")
+                            .focusRequester(otherFocusRequester)
+                            .focusable()
+                            .clickable { otherFocusRequester.requestFocus() },
+                    )
+                    PopupSelector(
+                        items = probeItems(3),
+                        expanded = expanded,
+                        selectedIndex = 0,
+                        onExpandedChange = { expanded = it },
+                        onSelect = {},
+                        modifier = Modifier.testTag(anchorTag),
+                        collapsedContent = { AnchorLabel() },
+                        layout = fixedLayout(host = PopupHostPolicy.Overlay()),
+                    )
+                }
+            }
+        }
+
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        assertTrue(expanded)
+
+        // Start collapsing without finishing the spring tail, then focus an underlying control.
+        mainClock.autoAdvance = false
+        row(1).performClick()
+        mainClock.advanceTimeBy(48)
+        assertTrue(!expanded)
+
+        onNodeWithTag("other-focusable").performClick()
+        mainClock.advanceTimeByFrame()
+        onNodeWithTag("other-focusable").assertIsFocused()
+
+        // Letting the collapse settle must keep focus on the newly focused control.
+        mainClock.autoAdvance = true
+        settle()
+        onNodeWithTag("other-focusable").assertIsFocused()
+        onNodeWithText(anchorLabel).assertIsNotFocused()
+    }
+
+    @Test
+    fun wrapPanelRemeasuresWhenItemsChangeWhileExpanded() = runComposeUiTest {
+        var expanded by mutableStateOf(false)
+        var items by mutableStateOf(
+            listOf(
+                textPopupItem(key = 0, label = "A", count = 1),
+                textPopupItem(key = 1, label = "B", count = 2),
+            ),
+        )
+
+        setContent {
+            PopupOverlayContainer {
+                PopupSelector(
+                    items = items,
+                    expanded = expanded,
+                    selectedIndex = null,
+                    onExpandedChange = { expanded = it },
+                    onSelect = {},
+                    modifier = Modifier.testTag(anchorTag),
+                    layout = PopupLayout(width = PopupWidth.Wrap),
+                )
+            }
+        }
+
+        onNodeWithTag(anchorTag).performClick()
+        settle()
+        val initialCountRight = onNodeWithText("2", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot().right.value
+
+        runOnIdle {
+            items = listOf(
+                textPopupItem(key = 0, label = "A", count = 1),
+                textPopupItem(key = 1, label = "A much longer dynamic label", count = 456),
+            )
+        }
+        settle()
+
+        val updatedCountOne = onNodeWithText("1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val updatedCountLong = onNodeWithText("456", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue(
+            updatedCountLong.right.value > initialCountRight + 20f,
+            "wrap panel must expand when items grow while open",
+        )
+        assertEquals(
+            updatedCountOne.right.value,
+            updatedCountLong.right.value,
+            absoluteTolerance = 0.5f,
+            "counts must stay trailing-aligned after dynamic item updates",
         )
     }
 }

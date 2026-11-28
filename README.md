@@ -349,8 +349,8 @@ The expanded panel takes focus automatically and supports:
 
 | Key               | Action                                      |
 | :------------------ | :-------------------------------------------- |
-| `↓` / `Tab`      | Move the cursor to the next enabled option. |
-| `↑`              | Move the cursor to the previous option.     |
+| `↓` / `Tab`       | Move the cursor to the next enabled option. |
+| `↑` / `Shift+Tab` | Move the cursor to the previous option.     |
 | `Enter` / `Space` | Select the focused option and dismiss.      |
 | `Esc`             | Dismiss without changing the selection.     |
 

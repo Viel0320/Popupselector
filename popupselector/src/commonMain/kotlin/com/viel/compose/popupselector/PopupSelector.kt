@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -468,6 +469,8 @@ fun PopupSelector(
     val safeSelectedIndex = selectedIndex?.takeIf { it in items.indices }
 
     val morph = rememberMorphState(expanded)
+    val anchorFocusRequester = remember { FocusRequester() }
+    var wasExpanded by remember { mutableStateOf(expanded) }
     // Read through rememberUpdatedState rather than keying the effect on the spec: AnimationSpec
     // has no structural equality, and callers commonly build their style inline, so a spec key
     // would restart the morph on every recomposition. The latest spec and timing are picked up
@@ -475,11 +478,18 @@ fun PopupSelector(
     val currentAnimationSpec by rememberUpdatedState(style.animationSpec)
     val currentTiming by rememberUpdatedState(style.timing)
     LaunchedEffect(expanded) {
+        val shouldRestoreFocus = wasExpanded && !expanded
+        wasExpanded = expanded
         morph.animateTo(
             target = if (expanded) 1f else 0f,
             animationSpec = currentAnimationSpec,
             timing = currentTiming,
         )
+        // Restore focus only if the panel still owns it after collapsing; if the user moved
+        // focus to another control during the collapse tail, leave focus where they placed it.
+        if (shouldRestoreFocus && morph.panelHasFocus) {
+            anchorFocusRequester.requestFocus()
+        }
     }
 
     var anchorBounds by remember { mutableStateOf<Rect?>(null) }
@@ -509,6 +519,7 @@ fun PopupSelector(
                     style = style,
                     expanded = expanded,
                     anchorModifier = anchorModifier,
+                    focusRequester = anchorFocusRequester,
                     onClick = { onExpandedChange(!expanded) },
                     onVisualBoundsMeasured = { anchorBounds = it },
                 )
@@ -518,14 +529,18 @@ fun PopupSelector(
             if (bounds != null && morph.isVisible) {
                 // Captured inside contentScope so it reflects any ProvideTextStyle wrapping us.
                 val contentContext = PopupContentContext.capture()
-                // Remembered so the per-frame anchor tracking during the collapse — which
-                // recomposes this scope without touching any panel input — reuses the instance
-                // and lets the host chain skip recomposition.
+                // Key on the structural rendering fields of PopupStyle rather than the style
+                // instance itself: animationSpec / sizeAnimationSpec lack structural equals and
+                // are not consumed by the panel host chain.
                 val context = remember(
                     items,
                     safeSelectedIndex,
                     morph,
-                    style,
+                    style.colors,
+                    style.metrics,
+                    style.timing,
+                    style.textStyle,
+                    style.autoMarquee,
                     layout,
                     contentContext,
                     surfaceModifier,

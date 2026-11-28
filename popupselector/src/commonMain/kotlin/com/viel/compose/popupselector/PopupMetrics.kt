@@ -1,5 +1,6 @@
 package com.viel.compose.popupselector
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
@@ -145,7 +146,10 @@ internal data class PopupMetricsPx(
     val rowEnterTranslationPx: Float,
     /** Margin kept between the panel and the window edges. */
     val edgeMarginPx: Float,
-)
+) {
+    /** Cached rounded shape for draw/layer hot paths so per-frame lambdas avoid allocating. */
+    val cornerShape: RoundedCornerShape = RoundedCornerShape(cornerPx)
+}
 
 /** Resolves every metric to pixels once, for use across a whole render pass. */
 internal fun PopupMetrics.toPx(density: Density): PopupMetricsPx = with(density) {

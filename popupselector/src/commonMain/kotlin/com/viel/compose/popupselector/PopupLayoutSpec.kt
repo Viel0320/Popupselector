@@ -432,8 +432,8 @@ internal fun clampRowToPanel(
  * @param verticalAlignment Vertical placement. [PopupVerticalAlignment.Auto] centres the selected
  *  row when [selectedIndex] is non-null and otherwise compares the room on each side.
  * @param horizontalAlignment Horizontal placement.
- * @param measuredSections Per-section intrinsic widths measured by [PanelMeasurer] when
- *  [PopupWidth.Wrap] is used, or null before they have been measured.
+ * @param measuredSections Per-section intrinsic widths measured by the panel layout when
+ *  [PopupWidth.Wrap] or count slots are used, or null before they have been measured.
  */
 internal fun resolvePlacement(
     anchor: Rect,
@@ -486,7 +486,12 @@ internal fun resolvePlacement(
     } else {
         windowHeightPx * metrics.maxHeightFraction
     }
-    val panelHeightPx = rawContentHeightPx.coerceAtMost(maxHeightPx).coerceAtLeast(0f)
+    // Cap height to the vertical safe area so large explicit maxHeights or heavy system insets
+    // (e.g. navigation bars / IME) cannot push the panel off-screen or cut off trailing rows.
+    val safeHeightPx = (windowHeightPx - topMarginPx - bottomMarginPx).coerceAtLeast(0f)
+    val panelHeightPx = rawContentHeightPx
+        .coerceAtMost(minOf(maxHeightPx, safeHeightPx))
+        .coerceAtLeast(0f)
 
     // Auto's centring: the panel is centred on the effective row — the selected one, or the
     // caller's default (the first enabled item, matching the keyboard cursor) when nothing is

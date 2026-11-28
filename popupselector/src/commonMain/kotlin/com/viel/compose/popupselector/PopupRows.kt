@@ -33,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -73,12 +75,13 @@ internal fun CollapsedAnchor(
     style: PopupStyle,
     expanded: Boolean,
     anchorModifier: Modifier,
+    focusRequester: FocusRequester,
     onClick: () -> Unit,
     onVisualBoundsMeasured: (Rect) -> Unit,
 ) {
     val metrics = style.metrics
     val colors = style.colors
-    val shape = RoundedCornerShape(metrics.corner)
+    val shape = remember(metrics.corner) { RoundedCornerShape(metrics.corner) }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val hovered by interactionSource.collectIsHoveredAsState()
@@ -93,11 +96,12 @@ internal fun CollapsedAnchor(
     )
 
     // The outer box is the hit area and inherits any minimum width the caller forces (a
-    // fillMaxWidth root propagates it here); both inner levels propagate that minimum so the
-    // visible chip fills it too — the visual must never be smaller than the hit area.
+    // fillMaxWidth root propagates it here), forwarding that minimum so the visible chip fills it
+    // too — the visual must never be smaller than the hit area.
     Box(
         modifier = Modifier
             .defaultMinSize(minHeight = metrics.collapsedTouchTarget)
+            .focusRequester(focusRequester)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -110,82 +114,76 @@ internal fun CollapsedAnchor(
         contentAlignment = Alignment.CenterStart,
         propagateMinConstraints = true,
     ) {
-        Box(
-            modifier = Modifier,
-            contentAlignment = Alignment.CenterStart,
-            propagateMinConstraints = true,
+        Row(
+            modifier = Modifier
+                .testTag(visualAnchorTag)
+                // Outside animateContentSize, so the tracked rect is the animating node's
+                // bounds — the size the morph should land on. Measured from inside, the
+                // content snaps to its natural width as soon as it fits the animated
+                // constraints and then slides with the node's leading edge, so an end-aligned
+                // chip reports a full-size rect gliding across its parent while it resizes,
+                // and the morph chases it instead of shrinking onto the chip.
+                .trackAnchorBounds(onVisualBoundsMeasured)
+                // required, not height, and outside animateContentSize: the propagated
+                // touch-target minimum (48dp) must neither stretch the chip (its visual
+                // height stays collapsedHeight) nor coerce the tracked rect above it.
+                .requiredHeight(metrics.collapsedHeight)
+                .animateContentSize(animationSpec = style.sizeAnimationSpec)
+                .clip(shape)
+                .then(anchorModifier)
+                .background(colors.collapsedContainer, shape)
+                // Press feedback paints inside the visual chip's own bounds — the 48dp touch
+                // target around it stays free of highlight — using the same fill and corner
+                // radius the panel's focused rows use, so the morph handover is seamless.
+                .drawBehind {
+                    if (highlight > 0f) {
+                        val base = focusedRowHighlightColor(style)
+                        drawRoundRect(
+                            color = base.copy(alpha = base.alpha * highlight),
+                            cornerRadius = CornerRadius(metrics.corner.toPx()),
+                        )
+                    }
+                }
+                .border(metrics.borderWidth, colors.border, shape)
+                .padding(
+                    start = metrics.chevronLeadingPadding,
+                    end = metrics.collapsedHorizontalPadding,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(metrics.chevronLeadingPadding),
         ) {
-            Row(
-                modifier = Modifier
-                    .testTag(visualAnchorTag)
-                    // Outside animateContentSize, so the tracked rect is the animating node's
-                    // bounds — the size the morph should land on. Measured from inside, the
-                    // content snaps to its natural width as soon as it fits the animated
-                    // constraints and then slides with the node's leading edge, so an end-aligned
-                    // chip reports a full-size rect gliding across its parent while it resizes,
-                    // and the morph chases it instead of shrinking onto the chip.
-                    .trackAnchorBounds(onVisualBoundsMeasured)
-                    // required, not height, and outside animateContentSize: the propagated
-                    // touch-target minimum (48dp) must neither stretch the chip (its visual
-                    // height stays collapsedHeight) nor coerce the tracked rect above it.
-                    .requiredHeight(metrics.collapsedHeight)
-                    .animateContentSize(animationSpec = style.sizeAnimationSpec)
-                    .clip(shape)
-                    .then(anchorModifier)
-                    .background(colors.collapsedContainer, shape)
-                    // Press feedback paints inside the visual chip's own bounds — the 48dp touch
-                    // target around it stays free of highlight — using the same fill and corner
-                    // radius the panel's focused rows use, so the morph handover is seamless.
-                    .drawBehind {
-                        if (highlight > 0f) {
-                            val base = focusedRowHighlightColor(style)
-                            drawRoundRect(
-                                color = base.copy(alpha = base.alpha * highlight),
-                                cornerRadius = CornerRadius(metrics.corner.toPx()),
-                            )
-                        }
-                    }
-                    .border(metrics.borderWidth, colors.border, shape)
-                    .padding(
-                        start = metrics.chevronLeadingPadding,
-                        end = metrics.collapsedHorizontalPadding,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(metrics.chevronLeadingPadding),
-            ) {
-                // Resting-state chevron. It fills the same slot the morph surface's animated chevron
-                // lands in, so the handover at the end of the collapse is pixel-aligned; the surface
-                // is unmounted once the morph finishes, so the two never draw at the same time.
-                Icon(
-                    imageVector = PopupIcons.ChevronDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(metrics.chevronSize),
-                    tint = colors.content,
-                )
+            // Resting-state chevron. It fills the same slot the morph surface's animated chevron
+            // lands in, so the handover at the end of the collapse is pixel-aligned; the surface
+            // is unmounted once the morph finishes, so the two never draw at the same time.
+            Icon(
+                imageVector = PopupIcons.ChevronDown,
+                contentDescription = null,
+                modifier = Modifier.size(metrics.chevronSize),
+                tint = colors.content,
+            )
 
-                if (collapsedContent != null) {
-                    CompositionLocalProvider(LocalContentColor provides colors.content) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .then(marqueeModifier(style.autoMarquee)),
-                            verticalAlignment = Alignment.CenterVertically,
-                            content = collapsedContent,
-                        )
-                    }
-                } else {
-                    val item = selectedIndex?.let(items::getOrNull)
-                    if (item != null) {
-                        PopupRowBody(
-                            item = item,
-                            contentColor = colors.content,
-                            metrics = metrics,
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .then(if (item.enabled) Modifier else Modifier.disabledLook(metrics)),
-                            autoMarquee = style.autoMarquee,
-                        )
-                    }
+            if (collapsedContent != null) {
+                CompositionLocalProvider(LocalContentColor provides colors.content) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .then(marqueeModifier(style.autoMarquee)),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = collapsedContent,
+                    )
+                }
+            } else {
+                val item = selectedIndex?.let(items::getOrNull)
+                if (item != null) {
+                    PopupRowBody(
+                        item = item,
+                        contentColor = colors.content,
+                        metrics = metrics,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .then(if (item.enabled) Modifier else Modifier.disabledLook(metrics)),
+                        autoMarquee = style.autoMarquee,
+                    )
                 }
             }
         }

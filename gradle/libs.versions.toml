@@ -1,12 +1,12 @@
 [versions]
-kotlin = "2.4.10"
-compose-multiplatform = "1.12.0"
+kotlin = "2.4.21"
+compose-multiplatform = "1.12.2"
 compose-material3 = "1.9.0"
-agp = "9.3.2"
-haze = "1.7.2"
-miuix-blur = "0.9.3"
+agp = "9.5.3"
+haze = "2.1.0"
+miuix-blur = "0.9.4"
 androidx-activity-compose = "1.13.0"
-robolectric = "4.16.1"
+robolectric = "4.18.1"
 
 [libraries]
 haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
@@ -26,5 +26,5 @@ compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "
 android-library = { id = "com.android.library", version.ref = "agp" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-kotlin-multiplatform-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
-maven-publish = { id = "com.vanniktech.maven.publish", version = "0.30.0" }
+maven-publish = { id = "com.vanniktech.maven.publish", version = "0.37.0" }
 

@@ -1,4 +1,4 @@
-import com.vanniktech.maven.publish.SonatypeHost
+
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -61,7 +61,7 @@ val hasSigningKey = project.hasProperty("signingInMemoryKey")
     || System.getenv("ORG_GRADLE_PROJECT_signingInMemoryKey") != null
 
 mavenPublishing {
-    publishToMavenCentral(SonatypeHost.CENTRAL_PORTAL, automaticRelease = true)
+    publishToMavenCentral(automaticRelease = true)
     if (hasSigningKey) {
         signAllPublications()
     }

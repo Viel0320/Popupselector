@@ -46,11 +46,14 @@ import com.viel.compose.popupselector.PopupWidth
 import com.viel.compose.popupselector.sample.theme.AppTheme
 import com.viel.compose.popupselector.sample.theme.ThemeMode
 import com.viel.compose.popupselector.textPopupItem
+import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.blur.materials.HazeMaterials
+import dev.chrisbanes.haze.glass.GlassStyle
+import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
-import dev.chrisbanes.haze.materials.HazeMaterials
+import dev.chrisbanes.haze.rememberHazeState
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.blur
 import top.yukonga.miuix.kmp.blur.drawBackdrop
@@ -64,7 +67,7 @@ private enum class ItemsKind { Basic, Counts, LongLabels, Disabled, Export }
 private enum class SelectionKind { Persistent, Menu }
 
 /** Which engine (if any) renders the frosted-glass surfaces of the demo target. */
-private enum class SurfaceKind { Plain, Haze, Miuix }
+private enum class SurfaceKind { Plain, Haze, HazeGlass, Miuix }
 
 private fun itemsFor(kind: ItemsKind): List<PopupItem> = when (kind) {
     ItemsKind.Basic -> listOf(
@@ -97,11 +100,10 @@ private fun itemsFor(kind: ItemsKind): List<PopupItem> = when (kind) {
     )
 }
 
-@OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 fun App() {
     var themeMode by remember { mutableStateOf(ThemeMode.System) }
-    val rootHazeState = remember { HazeState() }
+    val rootHazeState = rememberHazeState()
     val rootBackdrop = rememberLayerBackdrop()
 
     AppTheme(themeMode = themeMode) {
@@ -142,7 +144,6 @@ fun App() {
     }
 }
 
-@OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 private fun Playground(
     rootHazeState: HazeState,
@@ -159,7 +160,7 @@ private fun Playground(
     var rtl by remember { mutableStateOf(false) }
     var surface by remember { mutableStateOf(SurfaceKind.Plain) }
 
-    val parentHazeState = remember { HazeState() }
+    val parentHazeState = rememberHazeState()
     val parentBackdrop = rememberLayerBackdrop()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val gradientColors = if (isDark) {
@@ -182,9 +183,20 @@ private fun Playground(
         // backdrop) are always active; the Surface branch only chooses which modifier, if any,
         // samples them.
         val popupShape = RoundedCornerShape(PopupMetrics.Default.corner)
+        val blurStyle = HazeMaterials.ultraThin()
+        val glassStyle = remember(popupShape) {
+            GlassStyle.regular.then { shape(popupShape) }
+        }
         val anchorModifier = when (surface) {
             SurfaceKind.Plain -> Modifier
-            SurfaceKind.Haze -> Modifier.hazeEffect(state = parentHazeState, style = HazeMaterials.ultraThin())
+            SurfaceKind.Haze -> Modifier.hazeBlur(
+                input = HazeInput.Sources(parentHazeState),
+                style = blurStyle,
+            )
+            SurfaceKind.HazeGlass -> Modifier.hazeGlass(
+                input = HazeInput.Sources(parentHazeState),
+                style = glassStyle,
+            )
             SurfaceKind.Miuix -> Modifier.drawBackdrop(
                 backdrop = parentBackdrop,
                 shape = { popupShape },
@@ -193,7 +205,14 @@ private fun Playground(
         }
         val surfaceModifier = when (surface) {
             SurfaceKind.Plain -> Modifier
-            SurfaceKind.Haze -> Modifier.hazeEffect(state = rootHazeState, style = HazeMaterials.ultraThin())
+            SurfaceKind.Haze -> Modifier.hazeBlur(
+                input = HazeInput.Sources(rootHazeState),
+                style = blurStyle,
+            )
+            SurfaceKind.HazeGlass -> Modifier.hazeGlass(
+                input = HazeInput.Sources(rootHazeState),
+                style = glassStyle,
+            )
             SurfaceKind.Miuix -> Modifier.drawBackdrop(
                 backdrop = rootBackdrop,
                 shape = { popupShape },
@@ -358,7 +377,8 @@ private fun Playground(
             title = "Surface",
             options = listOf(
                 "Plain" to SurfaceKind.Plain,
-                "Haze" to SurfaceKind.Haze,
+                "Haze Blur" to SurfaceKind.Haze,
+                "Haze Glass" to SurfaceKind.HazeGlass,
                 "miuix-blur" to SurfaceKind.Miuix,
             ),
             selected = surface,

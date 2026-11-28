@@ -24,7 +24,9 @@ kotlin {
             implementation(project(":popupselector"))
             implementation(libs.compose.material3)
             implementation(libs.haze)
-            implementation(libs.haze.materials)
+            implementation(libs.haze.blur)
+            implementation(libs.haze.blur.materials)
+            implementation(libs.haze.glass)
             implementation(libs.miuix.blur)
         }
 

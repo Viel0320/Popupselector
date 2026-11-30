@@ -28,6 +28,8 @@ kotlin {
             implementation(libs.haze.blur.materials)
             implementation(libs.haze.glass)
             implementation(libs.miuix.blur)
+            implementation(libs.miuix.glass)
+            implementation(libs.kyant.backdrop)
         }
 
         // Platform Skia runtime — required for the desktop app window to start at all.

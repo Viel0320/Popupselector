@@ -21,7 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,12 +32,14 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.LayerBackdrop as KyantLayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantBackdrop
 import com.viel.compose.popupselector.LocalPopupAlignment
 import com.viel.compose.popupselector.PopupDefaults
 import com.viel.compose.popupselector.PopupHorizontalAlignment
 import com.viel.compose.popupselector.PopupItem
 import com.viel.compose.popupselector.PopupLayout
-import com.viel.compose.popupselector.PopupMetrics
 import com.viel.compose.popupselector.PopupOverlayContainer
 import com.viel.compose.popupselector.PopupSelector
 import com.viel.compose.popupselector.PopupVerticalAlignment
@@ -55,8 +56,6 @@ import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.blur
-import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 
@@ -67,7 +66,7 @@ private enum class ItemsKind { Basic, Counts, LongLabels, Disabled, Export }
 private enum class SelectionKind { Persistent, Menu }
 
 /** Which engine (if any) renders the frosted-glass surfaces of the demo target. */
-private enum class SurfaceKind { Plain, Haze, HazeGlass, Miuix }
+private enum class SurfaceKind { Plain, Haze, HazeGlass, MiuixBlur, MiuixGlass, Backdrop }
 
 private fun itemsFor(kind: ItemsKind): List<PopupItem> = when (kind) {
     ItemsKind.Basic -> listOf(
@@ -105,12 +104,14 @@ fun App() {
     var themeMode by remember { mutableStateOf(ThemeMode.System) }
     val rootHazeState = rememberHazeState()
     val rootBackdrop = rememberLayerBackdrop()
+    val rootKyantBackdrop = rememberKyantBackdrop()
 
     AppTheme(themeMode = themeMode) {
+        val backgroundColor = MaterialTheme.colorScheme.background
         PopupOverlayContainer(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(backgroundColor),
         ) {
             Scaffold { innerPadding ->
                 Column(
@@ -118,12 +119,14 @@ fun App() {
                         .fillMaxSize()
                         .hazeSource(rootHazeState)
                         .layerBackdrop(rootBackdrop)
+                        .kyantLayerBackdrop(rootKyantBackdrop)
+                        .background(backgroundColor)
                         .verticalScroll(rememberScrollState())
                         .padding(
                             top = innerPadding.calculateTopPadding(),
                             start = 24.dp,
                             end = 24.dp,
-                            bottom = innerPadding.calculateBottomPadding()
+                            bottom = innerPadding.calculateBottomPadding(),
                         ),
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
@@ -135,6 +138,7 @@ fun App() {
                     Playground(
                         rootHazeState = rootHazeState,
                         rootBackdrop = rootBackdrop,
+                        rootKyantBackdrop = rootKyantBackdrop,
                         themeMode = themeMode,
                         onThemeModeChange = { themeMode = it },
                     )
@@ -148,6 +152,7 @@ fun App() {
 private fun Playground(
     rootHazeState: HazeState,
     rootBackdrop: LayerBackdrop,
+    rootKyantBackdrop: KyantLayerBackdrop,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
 ) {
@@ -159,9 +164,11 @@ private fun Playground(
     var ambient by remember { mutableStateOf(Alignment.TopStart) }
     var rtl by remember { mutableStateOf(false) }
     var surface by remember { mutableStateOf(SurfaceKind.Plain) }
+    var anchorMaterial by remember { mutableStateOf(true) }
 
     val parentHazeState = rememberHazeState()
     val parentBackdrop = rememberLayerBackdrop()
+    val parentKyantBackdrop = rememberKyantBackdrop()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val gradientColors = if (isDark) {
         listOf(
@@ -178,122 +185,110 @@ private fun Playground(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // The single demo target every option below drives. The blur sources (haze and layer
+        // backdrop) are always active; the Surface branch only swaps which PopupSurface renders
+        // the shell.
+        val popupSurface = when (surface) {
+            SurfaceKind.Plain -> PopupDefaults.surface()
+            SurfaceKind.Haze -> {
+                val blurStyle = HazeMaterials.ultraThin()
+                PopupDefaults.surface(
+                    expandedCorner = 14.dp,
+                    anchor = if (anchorMaterial) {
+                        { Modifier.hazeBlur(HazeInput.Sources(parentHazeState), blurStyle) }
+                    } else {
+                        null
+                    },
+                    panel = { Modifier.hazeBlur(HazeInput.Sources(rootHazeState), blurStyle) },
+                )
+            }
+            SurfaceKind.HazeGlass -> PopupDefaults.surface(
+                expandedCorner = 16.dp,
+                clipShell = false,
+                anchor = if (anchorMaterial) {
+                    { shape ->
+                        val glass = remember(shape) { GlassStyle.regular.then { shape(shape) } }
+                        Modifier.hazeGlass(HazeInput.Sources(parentHazeState), glass)
+                    }
+                } else {
+                    null
+                },
+                panel = { shape ->
+                    // Haze 2.1 observes snapshot reads inside style blocks, so reading shape()
+                    // animates refraction and rim geometry per frame without recomposition.
+                    val glass = remember(shape) { GlassStyle.regular.then { shape(shape()) } }
+                    Modifier.hazeGlass(HazeInput.Sources(rootHazeState), glass)
+                },
+            )
+            SurfaceKind.MiuixBlur -> miuixBlurSurface(
+                parentBackdrop = parentBackdrop,
+                rootBackdrop = rootBackdrop,
+                isDark = isDark,
+                anchorMaterial = anchorMaterial,
+            )
+            SurfaceKind.MiuixGlass -> miuixGlassSurface(
+                parentBackdrop = parentBackdrop,
+                rootBackdrop = rootBackdrop,
+                isDark = isDark,
+                anchorMaterial = anchorMaterial,
+            )
+            SurfaceKind.Backdrop -> kyantBackdropSurface(
+                parentBackdrop = parentKyantBackdrop,
+                rootBackdrop = rootKyantBackdrop,
+                isDark = isDark,
+                anchorMaterial = anchorMaterial,
+            )
+        }
 
-        // The single demo target every option above drives. The blur sources (haze and layer
-        // backdrop) are always active; the Surface branch only chooses which modifier, if any,
-        // samples them.
-        val popupShape = RoundedCornerShape(PopupMetrics.Default.corner)
-        val blurStyle = HazeMaterials.ultraThin()
-        val glassStyle = remember(popupShape) {
-            GlassStyle.regular.then { shape(popupShape) }
-        }
-        val anchorModifier = when (surface) {
-            SurfaceKind.Plain -> Modifier
-            SurfaceKind.Haze -> Modifier.hazeBlur(
-                input = HazeInput.Sources(parentHazeState),
-                style = blurStyle,
-            )
-            SurfaceKind.HazeGlass -> Modifier.hazeGlass(
-                input = HazeInput.Sources(parentHazeState),
-                style = glassStyle,
-            )
-            SurfaceKind.Miuix -> Modifier.drawBackdrop(
-                backdrop = parentBackdrop,
-                shape = { popupShape },
-                effects = { blur(50f * density) },
-            )
-        }
-        val surfaceModifier = when (surface) {
-            SurfaceKind.Plain -> Modifier
-            SurfaceKind.Haze -> Modifier.hazeBlur(
-                input = HazeInput.Sources(rootHazeState),
-                style = blurStyle,
-            )
-            SurfaceKind.HazeGlass -> Modifier.hazeGlass(
-                input = HazeInput.Sources(rootHazeState),
-                style = glassStyle,
-            )
-            SurfaceKind.Miuix -> Modifier.drawBackdrop(
-                backdrop = rootBackdrop,
-                shape = { popupShape },
-                effects = { blur(50f * density) },
-            )
-        }
-        val style = PopupDefaults.style(
-            colors = if (surface != SurfaceKind.Plain) PopupDefaults.blurColors() else PopupDefaults.colors(),
-        )
+        val items = remember(itemsKind) { itemsFor(itemsKind) }
+        var expanded by remember(itemsKind) { mutableStateOf(false) }
+        var selectedIndex by remember(itemsKind) { mutableStateOf<Int?>(0) }
+        val menuMode = selection == SelectionKind.Menu
+        val cardShape = remember { RoundedCornerShape(12.dp) }
 
         CompositionLocalProvider(
             LocalPopupAlignment provides ambient,
             LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
         ) {
-            key(width, vertical, horizontal, itemsKind, ambient, rtl, surface, isDark) {
-                // A stable instance per kind: an inline itemsFor() call would allocate a new list on
-                // every recomposition and wipe the library's section-width measurement cache on each
-                // click, making the count column visibly jump to the concatenated layout and back.
-                val items = remember(itemsKind) { itemsFor(itemsKind) }
-                var expanded by remember { mutableStateOf(false) }
-                var selectedIndex by remember { mutableStateOf<Int?>(0) }
-                val targetModifier = Modifier
-                val menuMode = selection == SelectionKind.Menu
-                // Keyed to the item set: switching Items invalidates a recorded action from the previous set.
-                var lastAction by remember(items) { mutableStateOf<String?>(null) }
-                val selector: @Composable (Modifier) -> Unit = { modifier ->
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .hazeSource(parentHazeState)
+                        .layerBackdrop(parentBackdrop)
+                        .kyantLayerBackdrop(parentKyantBackdrop)
+                        .background(MaterialTheme.colorScheme.background, cardShape)
+                        .background(
+                            brush = Brush.horizontalGradient(gradientColors),
+                            shape = cardShape,
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(60.dp),
+                    contentAlignment = ambient,
+                ) {
                     PopupSelector(
                         items = items,
                         expanded = expanded,
                         selectedIndex = if (menuMode) null else selectedIndex,
                         onExpandedChange = { expanded = it },
                         onSelect = { index ->
-                            if (menuMode) {
-                                lastAction = items[index].key as String
-                            } else {
-                                selectedIndex = index
-                            }
+                            if (!menuMode) selectedIndex = index
                         },
-                        collapsedContent = if (menuMode) {
-                            {
-                                Text("Export")
-                            }
-                        } else {
-                            null
-                        },
-                        modifier = modifier,
-                        style = style,
                         layout = PopupLayout(
                             width = width,
                             verticalAlignment = vertical,
                             horizontalAlignment = horizontal,
                         ),
-                        anchorModifier = anchorModifier,
-                        surfaceModifier = surfaceModifier,
+                        surface = popupSurface,
+                        collapsedContent = if (menuMode) {
+                            { Text("Export") }
+                        } else {
+                            null
+                        },
                     )
-                }
-
-                // The gradient backdrop is always on: the Surface branch only swaps the target's
-                // material (blur sampling vs plain colours), never the background itself.
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .hazeSource(parentHazeState)
-                            .layerBackdrop(parentBackdrop)
-                            .background(
-                                brush = Brush.horizontalGradient(gradientColors),
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                    )
-                    // The chip sits where the ambient alignment says, so the Ambient row
-                    // visibly moves it around the cell — and the Inherit panel opens from
-                    // that same corner.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(60.dp),
-                        contentAlignment = ambient,
-                    ) {
-                        selector(targetModifier)
-                    }
                 }
             }
         }
@@ -379,10 +374,21 @@ private fun Playground(
                 "Plain" to SurfaceKind.Plain,
                 "Haze Blur" to SurfaceKind.Haze,
                 "Haze Glass" to SurfaceKind.HazeGlass,
-                "miuix-blur" to SurfaceKind.Miuix,
+                "miuix-blur" to SurfaceKind.MiuixBlur,
+                "miuix-glass" to SurfaceKind.MiuixGlass,
+                "backdrop" to SurfaceKind.Backdrop,
             ),
             selected = surface,
             onSelect = { surface = it },
+        )
+        OptionRow(
+            title = "Anchor material — off skips collapsed material and fades panel material in",
+            options = listOf(
+                "On" to true,
+                "Off (panel only)" to false,
+            ),
+            selected = anchorMaterial,
+            onSelect = { anchorMaterial = it },
         )
     }
 }

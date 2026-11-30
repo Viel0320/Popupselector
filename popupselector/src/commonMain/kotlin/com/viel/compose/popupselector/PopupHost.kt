@@ -39,6 +39,14 @@ sealed interface PopupHostPolicy {
     data object Window : PopupHostPolicy
 }
 
+/** Resolves the effective in-window overlay host, or null when the panel should use a window popup. */
+internal fun PopupHostPolicy.resolveOverlayHost(
+    ambientHost: PopupOverlayHostState?,
+): PopupOverlayHostState? = when (this) {
+    PopupHostPolicy.Window -> null
+    is PopupHostPolicy.Overlay -> hostState ?: ambientHost
+}
+
 /**
  * State holder for [PopupOverlayHost], managing any number of concurrently active overlays.
  *
@@ -57,6 +65,12 @@ class PopupOverlayHostState {
     // one consistent snapshot and never a half-applied one.
     internal var entries: List<Entry> by mutableStateOf(emptyList())
         private set
+
+    // Ref-counted per attached selector so the root host drops keys (and any captured closures)
+    // as soon as the last selector using a material leaves composition.
+    private val attachedMaterialCounts = mutableMapOf<Any, Int>()
+    private val warmedMaterialKeys = mutableSetOf<Any>()
+    private val warmingMaterialKeys = mutableSetOf<Any>()
 
     /**
      * Registers or replaces the content for [owner].
@@ -78,10 +92,57 @@ class PopupOverlayHostState {
         }
     }
 
+    /** Whether [owner] currently has an active overlay entry in this host. */
+    internal fun hasOwner(owner: Any): Boolean = entries.any { it.owner == owner }
+
     /** Removes the entry owned by [owner], if any. */
     internal fun clearContent(owner: Any) {
         if (entries.none { it.owner == owner }) return
         entries = entries.filterNot { it.owner == owner }
+    }
+
+    /** Retains prewarm tracking for [materialKey] while at least one selector uses it. */
+    internal fun attachMaterial(materialKey: Any) {
+        attachedMaterialCounts[materialKey] = (attachedMaterialCounts[materialKey] ?: 0) + 1
+    }
+
+    /** Releases prewarm tracking when a selector unmounts or switches materials. */
+    internal fun detachMaterial(materialKey: Any) {
+        val remaining = (attachedMaterialCounts[materialKey] ?: 0) - 1
+        if (remaining > 0) {
+            attachedMaterialCounts[materialKey] = remaining
+        } else {
+            attachedMaterialCounts.remove(materialKey)
+            warmingMaterialKeys.remove(materialKey)
+            warmedMaterialKeys.remove(materialKey)
+        }
+    }
+
+    /** Whether [materialKey] has already completed warming in this host. */
+    internal fun isMaterialWarmed(materialKey: Any): Boolean = materialKey in warmedMaterialKeys
+
+    /** Records [materialKey] as already warmed (e.g. when a real panel mounts first). */
+    internal fun markMaterialWarmed(materialKey: Any) {
+        warmingMaterialKeys.remove(materialKey)
+        if (materialKey in attachedMaterialCounts) {
+            warmedMaterialKeys.add(materialKey)
+        }
+    }
+
+    /** Claims prewarm ownership for [materialKey]; false when already warmed or in progress. */
+    internal fun tryBeginPrewarm(materialKey: Any): Boolean =
+        materialKey !in warmedMaterialKeys && warmingMaterialKeys.add(materialKey)
+
+    /** Marks prewarming complete only if the claim is still active and attached. */
+    internal fun finishPrewarm(materialKey: Any) {
+        if (warmingMaterialKeys.remove(materialKey) && materialKey in attachedMaterialCounts) {
+            warmedMaterialKeys.add(materialKey)
+        }
+    }
+
+    /** Releases an unfinished prewarm claim if the owning selector unmounts mid-warm. */
+    internal fun cancelPrewarm(materialKey: Any) {
+        warmingMaterialKeys.remove(materialKey)
     }
 }
 
@@ -106,20 +167,14 @@ fun PopupOverlayHost(
     modifier: Modifier = Modifier,
     state: PopupOverlayHostState? = LocalPopupOverlayHost.current,
 ) {
-    val hostState = state ?: return
-    val entries = hostState.entries
-    if (entries.isEmpty()) return
+    val entries = state?.entries?.takeIf { it.isNotEmpty() } ?: return
 
     Box(
         modifier = modifier.fillMaxSize(),
         propagateMinConstraints = false,
     ) {
-        // Iterating entries needs no snapshot-before-iteration: the list is immutable, so a
-        // mid-composition mutation swaps in a fresh list and schedules a new recomposition.
-        // Key each overlay by its owner rather than by position: overlays register and
-        // unregister independently, and positional identity would hand a removed overlay's slot
-        // to its neighbour, discarding the survivor's remembered state mid-flight. The owner key
-        // keeps each overlay's composition pinned to its own identity across membership changes.
+        // Key each overlay by its owner rather than by position so independent unregistrations
+        // never hand a removed overlay's remembered state slot to its neighbour mid-flight.
         entries.forEach { entry ->
             key(entry.owner) {
                 Box(modifier = Modifier.fillMaxSize()) {

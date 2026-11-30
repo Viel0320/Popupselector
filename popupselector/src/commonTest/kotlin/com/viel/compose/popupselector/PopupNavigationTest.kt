@@ -10,6 +10,21 @@ class PopupNavigationTest {
         PopupItem(key = isEnabled, enabled = isEnabled, content = {})
     }
 
+    private fun reveal(
+        index: Int,
+        viewportHeightPx: Float = 300f,
+        scrollOffsetPx: Float = 0f,
+        maxScrollPx: Float = 500f,
+    ): Float? = scrollDeltaToReveal(
+        index = index,
+        rowHeightPx = 48f,
+        rowSpacingPx = 4f,
+        panelPaddingPx = 8f,
+        viewportHeightPx = viewportHeightPx,
+        scrollOffsetPx = scrollOffsetPx,
+        maxScrollPx = maxScrollPx,
+    )
+
     // region nextFocusIndex
 
     @Test
@@ -59,11 +74,8 @@ class PopupNavigationTest {
         assertEquals(0, nextFocusIndex(list, from = -1, moveDown = true))
         assertEquals(2, nextFocusIndex(list, from = -1, moveDown = false))
 
-        val pair = items(true, true)
-        assertEquals(1, nextFocusIndex(pair, from = -1, moveDown = false))
-
-        val trailingDisabled = items(true, true, false)
-        assertEquals(1, nextFocusIndex(trailingDisabled, from = -1, moveDown = false))
+        assertEquals(1, nextFocusIndex(items(true, true), from = -1, moveDown = false))
+        assertEquals(1, nextFocusIndex(items(true, true, false), from = -1, moveDown = false))
     }
 
     @Test
@@ -76,136 +88,38 @@ class PopupNavigationTest {
 
     // endregion
 
-    // region initialFocusIndex
-
-    @Test
-    fun testInitialFocusIndexPrefersSelected() {
-        val list = items(true, true, true)
-        assertEquals(2, initialFocusIndex(list, preferred = 2))
-    }
-
-    @Test
-    fun testInitialFocusIndexSkipsDisabledPreferred() {
-        val list = items(true, true, false)
-        assertEquals(0, initialFocusIndex(list, preferred = 2))
-    }
-
-    @Test
-    fun testInitialFocusIndexFallsBackToFirstEnabled() {
-        val list = items(false, false, true, true)
-        assertEquals(2, initialFocusIndex(list, preferred = null))
-    }
-
-    @Test
-    fun testInitialFocusIndexAllDisabled() {
-        assertNull(initialFocusIndex(items(false, false), preferred = null))
-    }
-
-    @Test
-    fun testInitialFocusIndexEmptyList() {
-        assertNull(initialFocusIndex(emptyList(), preferred = 0))
-    }
-
-    @Test
-    fun testInitialFocusIndexIgnoresOutOfRangePreferred() {
-        val list = items(true, true)
-        assertEquals(0, initialFocusIndex(list, preferred = 99))
-        assertEquals(0, initialFocusIndex(list, preferred = -1))
-    }
-
-    // endregion
-
     // region scrollDeltaToReveal
 
     @Test
     fun testScrollDeltaToRevealNoChangeWhenVisible() {
-        assertNull(
-            scrollDeltaToReveal(
-                index = 1,
-                rowHeightPx = 48f,
-                rowSpacingPx = 4f,
-                panelPaddingPx = 8f,
-                viewportHeightPx = 300f,
-                scrollOffsetPx = 0f,
-                maxScrollPx = 500f,
-            ),
-        )
+        assertNull(reveal(index = 1))
     }
 
     @Test
     fun testScrollDeltaToRevealScrollsDownForRowBelowViewport() {
-        // Row 10 top = 8 + 10*52 = 528, bottom = 576. Visible bottom = 300 - 8 = 292.
-        // Delta = 576 - 292 = 284.
-        val delta = scrollDeltaToReveal(
-            index = 10,
-            rowHeightPx = 48f,
-            rowSpacingPx = 4f,
-            panelPaddingPx = 8f,
-            viewportHeightPx = 300f,
-            scrollOffsetPx = 0f,
-            maxScrollPx = 500f,
-        )
-        assertEquals(284f, delta)
+        // Row 10 top = 8 + 10*52 = 528, bottom = 576. Visible bottom = 300 - 8 = 292. Delta = 284.
+        assertEquals(284f, reveal(index = 10))
     }
 
     @Test
     fun testScrollDeltaToRevealScrollsUpForRowAboveViewport() {
         // With scroll = 200, row 0 top = 8 - 200 = -192 < top bound 8. Delta = -200.
-        val delta = scrollDeltaToReveal(
-            index = 0,
-            rowHeightPx = 48f,
-            rowSpacingPx = 4f,
-            panelPaddingPx = 8f,
-            viewportHeightPx = 300f,
-            scrollOffsetPx = 200f,
-            maxScrollPx = 500f,
-        )
-        assertEquals(-200f, delta)
+        assertEquals(-200f, reveal(index = 0, scrollOffsetPx = 200f))
     }
 
     @Test
     fun testScrollDeltaToRevealClampedAtMaxScroll() {
-        // Requesting a delta beyond maxScroll must be clamped, not overshoot.
-        val delta = scrollDeltaToReveal(
-            index = 100,
-            rowHeightPx = 48f,
-            rowSpacingPx = 4f,
-            panelPaddingPx = 8f,
-            viewportHeightPx = 300f,
-            scrollOffsetPx = 0f,
-            maxScrollPx = 120f,
-        )
-        assertEquals(120f, delta)
+        assertEquals(120f, reveal(index = 100, maxScrollPx = 120f))
     }
 
     @Test
     fun testScrollDeltaToRevealNoChangeWhenAlreadyAtMaxScroll() {
-        assertNull(
-            scrollDeltaToReveal(
-                index = 100,
-                rowHeightPx = 48f,
-                rowSpacingPx = 4f,
-                panelPaddingPx = 8f,
-                viewportHeightPx = 300f,
-                scrollOffsetPx = 120f,
-                maxScrollPx = 120f,
-            ),
-        )
+        assertNull(reveal(index = 100, scrollOffsetPx = 120f, maxScrollPx = 120f))
     }
 
     @Test
     fun testScrollDeltaToRevealUnscrollableContent() {
-        assertNull(
-            scrollDeltaToReveal(
-                index = 50,
-                rowHeightPx = 48f,
-                rowSpacingPx = 4f,
-                panelPaddingPx = 8f,
-                viewportHeightPx = 300f,
-                scrollOffsetPx = 0f,
-                maxScrollPx = 0f,
-            ),
-        )
+        assertNull(reveal(index = 50, maxScrollPx = 0f))
     }
 
     // endregion
@@ -214,10 +128,8 @@ class PopupNavigationTest {
 
     @Test
     fun testScrollDeltaToRevealRowBothEdgesViolatedAlignsTheTop() {
-        // A row taller than the padded viewport violates both edges at once: its top (4) is above
-        // the padding (8) while its bottom (52) is past the visible bottom (50 - 8 = 42). The
-        // keyboard reveal must keep its historical preference and align the row's TOP with the
-        // padding — scrolling up — not push it down to the bottom edge.
+        // A row taller than the padded viewport violates both edges at once: top (4 < 8) and
+        // bottom (52 > 42). The keyboard reveal aligns the row's TOP with the padding.
         val delta = scrollDeltaToRevealRow(
             rowTopPx = 4f,
             rowHeightPx = 48f,
@@ -231,7 +143,6 @@ class PopupNavigationTest {
 
     @Test
     fun testScrollDeltaToRevealRowBothEdgesViolatedClampedAtZero() {
-        // With nothing to scroll up to, the aligned-top target clamps to offset 0.
         val delta = scrollDeltaToRevealRow(
             rowTopPx = 2f,
             rowHeightPx = 48f,
@@ -245,20 +156,8 @@ class PopupNavigationTest {
 
     @Test
     fun testScrollDeltaToRevealKeepsTheTopEdgePreferenceForTallRows() {
-        // End to end through the keyboard wrapper: row 1's content-space top is 8 + 52 = 60; at
-        // scroll 56 its top sits at 4 — above the padding — while its bottom (52) is past the
-        // visible bottom (42) because the row is taller than the viewport. Both edges violated,
-        // so the top edge wins and the delta is negative.
-        val delta = scrollDeltaToReveal(
-            index = 1,
-            rowHeightPx = 48f,
-            rowSpacingPx = 4f,
-            panelPaddingPx = 8f,
-            viewportHeightPx = 50f,
-            scrollOffsetPx = 56f,
-            maxScrollPx = 100f,
-        )
-        assertEquals(-4f, delta)
+        // Row 1 top = 8 + 52 = 60; at scroll 56 its top is 4 (< 8) and bottom is 52 (> 42).
+        assertEquals(-4f, reveal(index = 1, viewportHeightPx = 50f, scrollOffsetPx = 56f, maxScrollPx = 100f))
     }
 
     // endregion

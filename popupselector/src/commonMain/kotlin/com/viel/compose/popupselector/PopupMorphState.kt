@@ -25,7 +25,9 @@ import androidx.compose.ui.window.PopupPositionProvider
  */
 @Stable
 internal class PopupMorphState(initial: Float) {
-    val fraction: Animatable<Float, *> = Animatable(initial)
+    // Tighter threshold than the default 0.01f so the collapse settles within sub-pixel distance
+    // of the anchor before handing over, avoiding a visible snap on the final frame.
+    val fraction: Animatable<Float, *> = Animatable(initial, visibilityThreshold = 0.001f)
 
     // Cached once per state instance so passing it to child composables never breaks skipping.
     private val fractionProvider: () -> Float = { fraction.value }
@@ -43,15 +45,14 @@ internal class PopupMorphState(initial: Float) {
     suspend fun animateTo(
         target: Float,
         animationSpec: AnimationSpec<Float>,
-        timing: PopupTiming,
     ) {
-        if (target > timing.visibleEpsilon) {
+        if (target > MorphVisibleEpsilon) {
             _isVisible = true
         }
         fraction.animateTo(targetValue = target, animationSpec = animationSpec)
         // Hide only after a collapse settles normally; a cancelled collapse (e.g. reopened
         // mid-flight) must stay visible so the panel host is not torn down and remounted.
-        if (target <= timing.visibleEpsilon) {
+        if (target <= MorphVisibleEpsilon) {
             _isVisible = false
         }
     }

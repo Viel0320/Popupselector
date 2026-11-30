@@ -1,5 +1,7 @@
 package com.viel.compose.popupselector
 
+import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.ui.unit.Density
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -51,7 +53,7 @@ class PopupSelectorStateTest {
     fun state_saverRestoresCorrectly() {
         val state = PopupSelectorState(initialExpanded = true, initialSelectedIndex = 4)
         val saver = PopupSelectorState.Saver
-        val scope = androidx.compose.runtime.saveable.SaverScope { true }
+        val scope = SaverScope { true }
         val saved = with(saver) { scope.save(state) }
         val restored = saver.restore(saved!!)
         assertTrue(restored!!.expanded)
@@ -60,42 +62,8 @@ class PopupSelectorStateTest {
 
     @Test
     fun metricsPx_structuralEquality() {
-        val a = PopupMetricsPx(
-            cornerPx = 10f,
-            borderWidthPx = 1f,
-            collapsedElevationPx = 2f,
-            expandedElevationPx = 4f,
-            chevronSizePx = 12f,
-            chevronLeadingPaddingPx = 8f,
-            chevronBlockPx = 20f,
-            rowHeightPx = 48f,
-            rowSpacingPx = 4f,
-            panelPaddingPx = 8f,
-            rowHorizontalPaddingPx = 12f,
-            countSpacingPx = 8f,
-            collapsedHeightPx = 40f,
-            collapsedHorizontalPaddingPx = 12f,
-            rowEnterTranslationPx = 16f,
-            edgeMarginPx = 16f,
-        )
-        val b = PopupMetricsPx(
-            cornerPx = 10f,
-            borderWidthPx = 1f,
-            collapsedElevationPx = 2f,
-            expandedElevationPx = 4f,
-            chevronSizePx = 12f,
-            chevronLeadingPaddingPx = 8f,
-            chevronBlockPx = 20f,
-            rowHeightPx = 48f,
-            rowSpacingPx = 4f,
-            panelPaddingPx = 8f,
-            rowHorizontalPaddingPx = 12f,
-            countSpacingPx = 8f,
-            collapsedHeightPx = 40f,
-            collapsedHorizontalPaddingPx = 12f,
-            rowEnterTranslationPx = 16f,
-            edgeMarginPx = 16f,
-        )
+        val a = PopupMetrics().toPx(Density(2f))
+        val b = PopupMetrics().toPx(Density(2f))
         assertEquals(a, b)
         assertEquals(a.hashCode(), b.hashCode())
     }
@@ -116,10 +84,13 @@ class PopupSelectorStateTest {
         host.setContent(owner1) { }
         assertEquals(1, host.entries.size)
         assertEquals(owner1, host.entries[0].owner)
+        assertTrue(host.hasOwner(owner1))
+        assertFalse(host.hasOwner(owner2))
 
         host.setContent(owner2) { }
         assertEquals(2, host.entries.size)
         assertEquals(owner2, host.entries[1].owner)
+        assertTrue(host.hasOwner(owner2))
 
         host.setContent(owner1) { }
         assertEquals(2, host.entries.size)
@@ -128,9 +99,11 @@ class PopupSelectorStateTest {
         host.clearContent(owner1)
         assertEquals(1, host.entries.size)
         assertEquals(owner2, host.entries[0].owner)
+        assertFalse(host.hasOwner(owner1))
 
         host.setContent(owner2, null)
         assertTrue(host.entries.isEmpty())
+        assertFalse(host.hasOwner(owner2))
     }
 
     @Test

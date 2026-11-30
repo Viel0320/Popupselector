@@ -1,0 +1,140 @@
+package com.viel.compose.popupselector
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.SnapSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+
+class PopupSurfaceTest {
+
+    private fun assertColor(expected: Color, actual: Color) {
+        assertEquals(expected.red, actual.red, 0.01f)
+        assertEquals(expected.green, actual.green, 0.01f)
+        assertEquals(expected.blue, actual.blue, 0.01f)
+        assertEquals(expected.alpha, actual.alpha, 0.01f)
+    }
+
+    @Test
+    fun morphCornerPxInterpolatesAndClampsAcrossFraction() {
+        assertEquals(8f, morphCornerPx(8f, 20f, -0.5f))
+        assertEquals(8f, morphCornerPx(8f, 20f, 0f))
+        assertEquals(14f, morphCornerPx(8f, 20f, 0.5f))
+        assertEquals(20f, morphCornerPx(8f, 20f, 1f))
+        assertEquals(20f, morphCornerPx(8f, 20f, 1.5f))
+    }
+
+    @Test
+    fun resolvedMorphCornerPxClampsOversizedPillRadiusPreventingMidMorphBallooning() {
+        // A pill trigger (corner = 100px on a 120x32px chip -> effective radius 16px) morphing
+        // into a 16px-corner panel must stay at 16px across the whole morph instead of ballooning
+        // from 100px down to 16px while the panel grows taller.
+        val anchorSize = Size(120f, 32f)
+        val panelSize = Size(240f, 200f)
+
+        assertEquals(16f, resolvedMorphCornerPx(100f, 16f, anchorSize, panelSize, 0f))
+        assertEquals(16f, resolvedMorphCornerPx(100f, 16f, anchorSize, panelSize, 0.5f))
+        assertEquals(16f, resolvedMorphCornerPx(100f, 16f, anchorSize, panelSize, 1f))
+    }
+
+    @Test
+    fun lerpContainerColorPreservesHueWhenOneEndpointIsTransparent() {
+        assertColor(
+            Color.White.copy(alpha = 0.5f),
+            lerpContainerColor(Color.Transparent, Color.White, 0.5f),
+        )
+        assertColor(
+            Color.Red.copy(alpha = 0.75f),
+            lerpContainerColor(Color.Red, Color.Transparent, 0.25f),
+        )
+        assertEquals(Color.Transparent, lerpContainerColor(Color.Transparent, Color.Transparent, 0.5f))
+        assertEquals(Color.Blue, lerpContainerColor(Color.Red, Color.Blue, 1f))
+        assertEquals(Color.Red, lerpContainerColor(Color.Red, Color.Blue, 0f))
+    }
+
+    @Test
+    fun lerpBorderWidthAndColorInterpolateAcrossBothEndpoints() {
+        assertEquals(1.5f, lerpBorderWidthPx(1f, 2f, 0.5f))
+        assertEquals(0.5f, lerpBorderWidthPx(1f, 0f, 0.5f))
+
+        assertColor(
+            Color.White.copy(alpha = 0.5f),
+            lerpBorderColor(Color.White, 1f, Color.Transparent, 0f, 0.5f),
+        )
+        assertColor(
+            Color.Cyan.copy(alpha = 0.5f),
+            lerpBorderColor(Color.Transparent, 0f, Color.Cyan, 2f, 0.5f),
+        )
+        assertEquals(Color.Red, lerpBorderColor(Color.Red, 1f, Color.Blue, 2f, 0f))
+        assertEquals(Color.Blue, lerpBorderColor(Color.Red, 1f, Color.Blue, 2f, 1f))
+    }
+
+    @Test
+    fun lerpElevationPxDelaysOnlyFromTransparentUnElevatedAnchor() {
+        assertEquals(0f, lerpElevationPx(0f, 12f, collapsedHasFill = false, fraction = 0.5f))
+        assertEquals(0f, lerpElevationPx(0f, 12f, collapsedHasFill = false, fraction = 0.85f))
+        assertEquals(12f, lerpElevationPx(0f, 12f, collapsedHasFill = false, fraction = 1f))
+
+        assertEquals(6f, lerpElevationPx(0f, 12f, collapsedHasFill = true, fraction = 0.5f))
+        assertEquals(8f, lerpElevationPx(4f, 12f, collapsedHasFill = false, fraction = 0.5f))
+    }
+
+    @Test
+    fun popupSurfaceStructuralEquality() {
+        val collapsed = PopupSurfaceStyle(corner = 12.dp, border = Color.Gray, borderWidth = 1.dp)
+        val expanded = PopupSurfaceStyle(container = Color.White, corner = 16.dp, elevation = 6.dp)
+        val sharedPanel: @Composable (() -> RoundedCornerShape) -> Modifier = { Modifier }
+        val a = PopupSurface(collapsed, expanded, PopupMaterial(panel = sharedPanel))
+        val b = PopupSurface(collapsed, expanded, PopupMaterial(panel = sharedPanel))
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+    }
+
+    @Test
+    fun deriveSizeAnimationSpecMirrorsSpringTweenAndSnapParametersWithPixelThreshold() {
+        val derivedSpring = assertIs<SpringSpec<IntSize>>(
+            deriveSizeAnimationSpec(
+                spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+            ),
+        )
+        assertEquals(0.75f, derivedSpring.dampingRatio)
+        assertEquals(Spring.StiffnessMedium, derivedSpring.stiffness)
+        assertEquals(IntSize.VisibilityThreshold, derivedSpring.visibilityThreshold)
+
+        val derivedTween = assertIs<TweenSpec<IntSize>>(
+            deriveSizeAnimationSpec(
+                tween(durationMillis = 240, delayMillis = 15, easing = LinearEasing),
+            ),
+        )
+        assertEquals(240, derivedTween.durationMillis)
+        assertEquals(15, derivedTween.delay)
+        assertEquals(LinearEasing, derivedTween.easing)
+
+        val derivedSnap = assertIs<SnapSpec<IntSize>>(
+            deriveSizeAnimationSpec(snap(delayMillis = 10)),
+        )
+        assertEquals(10, derivedSnap.delay)
+
+        val fallback = assertIs<SpringSpec<IntSize>>(
+            deriveSizeAnimationSpec(keyframes { durationMillis = 150 }),
+        )
+        assertEquals(0.9f, fallback.dampingRatio)
+        assertEquals(Spring.StiffnessMediumLow, fallback.stiffness)
+        assertEquals(IntSize.VisibilityThreshold, fallback.visibilityThreshold)
+    }
+}

@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
@@ -31,26 +29,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.util.lerp
 import kotlin.math.roundToInt
-
-/** Tag of the visible collapsed chip, so tests can assert its visual geometry. */
-internal const val visualAnchorTag = "popup-anchor-visual"
 
 /**
  * The resting collapsed button: an outlined surface showing the current selection, or a custom
@@ -74,14 +68,16 @@ internal fun CollapsedAnchor(
     collapsedContent: (@Composable RowScope.() -> Unit)?,
     style: PopupStyle,
     expanded: Boolean,
-    anchorModifier: Modifier,
+    surface: PopupSurface,
     focusRequester: FocusRequester,
     onClick: () -> Unit,
     onVisualBoundsMeasured: (Rect) -> Unit,
 ) {
     val metrics = style.metrics
     val colors = style.colors
-    val shape = remember(metrics.corner) { RoundedCornerShape(metrics.corner) }
+    val sizeAnimationSpec = remember(style.animationSpec) {
+        deriveSizeAnimationSpec(style.animationSpec)
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val hovered by interactionSource.collectIsHoveredAsState()
@@ -100,7 +96,7 @@ internal fun CollapsedAnchor(
     // too — the visual must never be smaller than the hit area.
     Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = metrics.collapsedTouchTarget)
+            .defaultMinSize(minHeight = metrics.rowHeight)
             .focusRequester(focusRequester)
             .clickable(
                 interactionSource = interactionSource,
@@ -114,76 +110,67 @@ internal fun CollapsedAnchor(
         contentAlignment = Alignment.CenterStart,
         propagateMinConstraints = true,
     ) {
-        Row(
+        surface.Anchor(
             modifier = Modifier
-                .testTag(visualAnchorTag)
                 // Outside animateContentSize, so the tracked rect is the animating node's
-                // bounds — the size the morph should land on. Measured from inside, the
-                // content snaps to its natural width as soon as it fits the animated
-                // constraints and then slides with the node's leading edge, so an end-aligned
-                // chip reports a full-size rect gliding across its parent while it resizes,
-                // and the morph chases it instead of shrinking onto the chip.
+                // bounds — the size the morph should land on.
                 .trackAnchorBounds(onVisualBoundsMeasured)
-                // required, not height, and outside animateContentSize: the propagated
-                // touch-target minimum (48dp) must neither stretch the chip (its visual
-                // height stays collapsedHeight) nor coerce the tracked rect above it.
-                .requiredHeight(metrics.collapsedHeight)
-                .animateContentSize(animationSpec = style.sizeAnimationSpec)
-                .clip(shape)
-                .then(anchorModifier)
-                .background(colors.collapsedContainer, shape)
-                // Press feedback paints inside the visual chip's own bounds — the 48dp touch
-                // target around it stays free of highlight — using the same fill and corner
-                // radius the panel's focused rows use, so the morph handover is seamless.
-                .drawBehind {
-                    if (highlight > 0f) {
-                        val base = focusedRowHighlightColor(style)
-                        drawRoundRect(
-                            color = base.copy(alpha = base.alpha * highlight),
-                            cornerRadius = CornerRadius(metrics.corner.toPx()),
+                .requiredHeight(metrics.collapsedHeight),
+        ) {
+            Row(
+                modifier = Modifier
+                    // Press feedback fills the visual chip bounds directly; the surface clips it
+                    // to whatever corner geometry the active material defines.
+                    .drawBehind {
+                        if (highlight > 0f) {
+                            val base = focusedRowHighlightColor(style)
+                            drawRect(color = base.copy(alpha = base.alpha * highlight))
+                        }
+                    }
+                    // Placed inside the shell so animateContentSize's built-in clipToBounds never
+                    // clips outer shadows or clipShell=false halos; the outer Box wraps this
+                    // animated size so trackAnchorBounds still observes the live animating bounds.
+                    .animateContentSize(animationSpec = sizeAnimationSpec)
+                    .padding(
+                        start = metrics.chevronLeadingPadding,
+                        end = metrics.horizontalPadding,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(metrics.chevronLeadingPadding),
+            ) {
+                // Resting-state chevron. It fills the same slot the morph surface's animated chevron
+                // lands in, so the handover at the end of the collapse is pixel-aligned; the surface
+                // is unmounted once the morph finishes, so the two never draw at the same time.
+                Icon(
+                    imageVector = PopupIcons.ChevronDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(metrics.chevronSize),
+                    tint = colors.content,
+                )
+
+                if (collapsedContent != null) {
+                    CompositionLocalProvider(LocalContentColor provides colors.content) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .then(marqueeModifier(style.autoMarquee)),
+                            verticalAlignment = Alignment.CenterVertically,
+                            content = collapsedContent,
                         )
                     }
-                }
-                .border(metrics.borderWidth, colors.border, shape)
-                .padding(
-                    start = metrics.chevronLeadingPadding,
-                    end = metrics.collapsedHorizontalPadding,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(metrics.chevronLeadingPadding),
-        ) {
-            // Resting-state chevron. It fills the same slot the morph surface's animated chevron
-            // lands in, so the handover at the end of the collapse is pixel-aligned; the surface
-            // is unmounted once the morph finishes, so the two never draw at the same time.
-            Icon(
-                imageVector = PopupIcons.ChevronDown,
-                contentDescription = null,
-                modifier = Modifier.size(metrics.chevronSize),
-                tint = colors.content,
-            )
-
-            if (collapsedContent != null) {
-                CompositionLocalProvider(LocalContentColor provides colors.content) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .then(marqueeModifier(style.autoMarquee)),
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = collapsedContent,
-                    )
-                }
-            } else {
-                val item = selectedIndex?.let(items::getOrNull)
-                if (item != null) {
-                    PopupRowBody(
-                        item = item,
-                        contentColor = colors.content,
-                        metrics = metrics,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .then(if (item.enabled) Modifier else Modifier.disabledLook(metrics)),
-                        autoMarquee = style.autoMarquee,
-                    )
+                } else {
+                    val item = selectedIndex?.let(items::getOrNull)
+                    if (item != null) {
+                        PopupRowBody(
+                            item = item,
+                            contentColor = colors.content,
+                            metrics = metrics,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .then(if (item.enabled) Modifier else Modifier.disabledLook(metrics)),
+                            autoMarquee = style.autoMarquee,
+                        )
+                    }
                 }
             }
         }
@@ -255,8 +242,8 @@ internal sealed interface RowSectionLayout {
     data class Flying(
         val itemIndex: Int,
         val morphFraction: () -> Float,
-        val collapsedContentWidthPx: Float? = null,
-        val rowContentWidthPx: Float? = null,
+        val rowContentWidthPx: Float,
+        val collapsedContentWidthPx: (() -> Float)? = null,
     ) : RowSectionLayout
 }
 
@@ -266,8 +253,7 @@ internal sealed interface RowSectionLayout {
  *
  * When [sections] is supplied, both slots occupy their shared section width — measured as the
  * per-slot maximum across all items — with the content section hugging the start edge and the
- * count section pinned to the trailing edge. On a panel exactly wide enough for the sections
- * (Wrap) the two sit adjacent; any spare width opens up between them.
+ * count section pinned to the trailing edge.
  */
 @Composable
 internal fun PopupRowContent(
@@ -292,39 +278,28 @@ internal fun PopupRowContent(
     val density = LocalDensity.current
     val contentWidth = with(density) { sections.contentWidthPx.toDp() }
     val countWidth = with(density) { sections.countWidthPx.toDp() }
-    // The flying layout only applies when the sections carry this item's own widths; anything
-    // else falls back to the shared static layout.
     val flying = (layout as? RowSectionLayout.Flying)
         ?.takeIf { sections.itemContentWidthsPx.getOrNull(it.itemIndex) != null }
 
-    // The interpolation's starting width, clamped to what the trigger could actually give the
-    // label: its content box minus the reserved count slot. Without this, a label whose natural
-    // width exceeds the trigger sends the section (and its count) far outside the surface
-    // mid-morph and pops the count at the handover.
-    val flyingOwnWidthPx: Float = if (flying != null) {
-        val ownPx = sections.itemContentWidthsPx[flying.itemIndex]
-        val collapsedWidth = flying.collapsedContentWidthPx
-        if (collapsedWidth != null) {
-            val reservedPx = if (item.count != null) {
-                with(density) { metrics.countSpacing.toPx() } +
-                    (sections.itemCountWidthsPx.getOrNull(flying.itemIndex) ?: 0f)
-            } else {
-                0f
-            }
-            minOf(ownPx, (collapsedWidth - reservedPx).coerceAtLeast(0f))
-        } else {
-            ownPx
-        }
-    } else {
-        0f
-    }
-
     val contentSectionModifier = if (flying != null) {
+        val ownContentPx = sections.itemContentWidthsPx[flying.itemIndex]
+        val reservedCountPx = if (item.count != null) {
+            with(density) { metrics.countSpacing.toPx() } +
+                (sections.itemCountWidthsPx.getOrNull(flying.itemIndex) ?: 0f)
+        } else {
+            0f
+        }
         val shared = sections.contentWidthPx
-        Modifier.layout { measurable, constraints ->
+        Modifier.layout { measurable, _ ->
             val fraction = flying.morphFraction().coerceIn(0f, 1f)
-            val width = lerp(flyingOwnWidthPx, shared, fraction).roundToInt().coerceAtLeast(0)
-            val placeable = measurable.measure(Constraints(maxWidth = width))
+            val collapsedWidthPx = flying.collapsedContentWidthPx?.invoke()
+            val startPx = if (collapsedWidthPx != null) {
+                minOf(ownContentPx, (collapsedWidthPx - reservedCountPx).coerceAtLeast(0f))
+            } else {
+                ownContentPx
+            }
+            val width = lerp(startPx, shared, fraction).roundToInt().coerceAtLeast(0)
+            val placeable = measurable.measure(Constraints.fixedWidth(width))
             layout(width, placeable.height) { placeable.placeRelative(0, 0) }
         }
     } else {
@@ -336,61 +311,37 @@ internal fun PopupRowContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = contentSectionModifier) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(marqueeModifier(autoMarquee)),
-                    verticalAlignment = Alignment.CenterVertically,
-                    content = item.content,
-                )
-            }
+            Row(
+                modifier = contentSectionModifier.then(marqueeModifier(autoMarquee)),
+                verticalAlignment = Alignment.CenterVertically,
+                content = item.content,
+            )
             item.count?.let { count ->
-                val countRow: @Composable () -> Unit = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = count,
-                    )
-                }
                 Spacer(modifier = Modifier.width(metrics.countSpacing))
                 if (flying != null) {
-                    // The count slides from "right after its own (clamped) label" to flush with
-                    // the trailing edge, mirroring how the sectioned layout opens up in between.
                     val shared = sections.contentWidthPx
                     val ownCount = sections.itemCountWidthsPx.getOrNull(flying.itemIndex) ?: 0f
                     val countSpacingPx = with(density) { metrics.countSpacing.toPx() }
-                    val rowContentWidthPx = flying.rowContentWidthPx
-                    Box(modifier = Modifier.weight(1f)) {
-                        // The count rides a linear path between its start slot (right after its
-                        // own clamped label) and its landing slot (flush with the final row's
-                        // trailing edge). The fallback keeps the container-coupled path for any
-                        // caller that does not supply the landing width.
-                        Box(
-                            modifier = Modifier.layout { measurable, constraints ->
-                                val fraction = flying.morphFraction().coerceIn(0f, 1f)
-                                val x = if (rowContentWidthPx != null && rowContentWidthPx > 0f) {
-                                    fraction * (rowContentWidthPx - ownCount - countSpacingPx - shared)
-                                } else {
-                                    fraction * (constraints.maxWidth +
-                                        lerp(flyingOwnWidthPx, shared, fraction) - ownCount - shared)
-                                }
-                                val placeable = measurable.measure(constraints)
-                                layout(placeable.width, placeable.height) {
-                                    placeable.placeRelative(x.roundToInt(), 0)
-                                }
-                            },
-                        ) {
-                            countRow()
-                        }
-                    }
+                    Row(
+                        modifier = Modifier.layout { measurable, constraints ->
+                            val fraction = flying.morphFraction().coerceIn(0f, 1f)
+                            val x = fraction * (flying.rowContentWidthPx - ownCount - countSpacingPx - shared)
+                            val placeable = measurable.measure(constraints)
+                            layout(placeable.width, placeable.height) {
+                                placeable.placeRelative(x.roundToInt(), 0)
+                            }
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = count,
+                    )
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
-                    Box(
+                    Row(
                         modifier = Modifier.width(countWidth),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        countRow()
-                    }
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = count,
+                    )
                 }
             }
         }
@@ -408,3 +359,28 @@ private fun marqueeModifier(enabled: Boolean): Modifier =
 /** Dims a row to the standard disabled opacity without changing its layout. */
 private fun Modifier.disabledLook(metrics: PopupMetrics): Modifier =
     this.graphicsLayer { alpha = metrics.disabledAlpha }
+
+/**
+ * The selection/keyboard-cursor highlight: a translucent rounded fill using [PopupMetrics.rowCorner]
+ * independently of the outer surface's corner radius.
+ */
+internal fun Modifier.focusedRowBackground(
+    style: PopupStyle,
+    shape: Shape,
+): Modifier = this.background(color = focusedRowHighlightColor(style), shape = shape)
+
+/** The [focusedRowBackground] fill, exposed so draw-based callers can reuse the same colour. */
+internal fun focusedRowHighlightColor(style: PopupStyle): Color =
+    style.colors.content.copy(alpha = 0.12f)
+
+/**
+ * The selected row's content colour: the palette's [PopupColors.activeContent] when specified, else
+ * [PopupColors.content]. Applied through `LocalContentColor`, so it covers the whole row content —
+ * the label and the count slot alike — while the highlight pill stays [focusedRowHighlightColor].
+ */
+internal fun selectedRowContentColor(style: PopupStyle): Color =
+    if (style.colors.activeContent.isSpecified) style.colors.activeContent else style.colors.content
+
+/** [alpha] dimmed by the standard disabled opacity unless [item] is enabled. */
+internal fun revealAlphaFor(item: PopupItem, alpha: Float, metrics: PopupMetrics): Float =
+    if (item.enabled) alpha else alpha * metrics.disabledAlpha

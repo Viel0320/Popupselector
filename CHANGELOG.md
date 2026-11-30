@@ -5,6 +5,153 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-11-30
+
+This release introduces a first-class `PopupSurface` shell & backdrop material architecture, a
+saveable `PopupSelectorState` holder, synchronous cached section measurement, and a major cleanup
+of configuration types. It is a **breaking release**; see the migration guide below.
+
+### Added
+
+- `PopupSurface`, `PopupSurfaceStyle`, and `PopupMaterial` — a symmetric container-chrome model
+  owning container fill, corner radius, border color/width, elevation, shell clipping, and optional
+  backdrop shaders for both the collapsed trigger and expanded panel, interpolated continuously
+  across the morph.
+- `PopupDefaults.surface(...)` — two theme-aligned overloads:
+  - A plain overload (`corner`, `collapsedCorner`, `expandedCorner`) preserving Material 3 defaults
+    (transparent outlined trigger morphing into `surfaceContainerHigh` with `6.dp` elevation).
+  - A material overload (`clipShell`, `anchor`, `panel`) with transparent container fills and
+    automatic outline fallback for blur/glass libraries such as Haze 2.1, `miuix-blur`,
+    `miuix-glass`, and `kyant0/backdrop`.
+- Panel-only material mode (`PopupMaterial.anchor = null`): skips collapsed backdrop sampling and
+  smoothly cross-fades the panel material layer with the morph fraction while keeping foreground
+  rows at full opacity.
+- Automatic backdrop shader prewarming (`PopupSurfacePrewarm`) in `PopupOverlayHost`: compiles lazy
+  runtime shaders once per distinct material ahead of the first expansion, reference-counted per
+  host so entries are released as soon as the last selector using a material leaves composition.
+- `PopupSelectorState`, `rememberPopupSelectorState()`, and a state-driven `PopupSelector` overload
+  with `Saver` support for hoisting and persisting `expanded` / `selectedIndex` across configuration
+  changes.
+- `PopupMaxHeight` sealed interface (`Fraction(fraction = 0.6f)` and `Fixed(height)`) replacing the
+  `Dp.Unspecified` sentinel for maximum panel height.
+- `PopupMetrics.rowCorner` (`8.dp`), decoupling expanded row highlight pill corners from the outer
+  surface corner radius.
+- Sample demo support for Haze 2.1 (`hazeBlur` / `hazeGlass`), `miuix-blur`, `miuix-glass`,
+  `io.github.kyant0:backdrop`, and a panel-only vs. dual-state anchor material toggle.
+
+### Changed
+
+- **Breaking:** `PopupSelector` (both stateless and state-driven overloads) replaces
+  `anchorModifier` and `surfaceModifier` with `surface: PopupSurface = PopupDefaults.surface()`.
+- **Breaking:** `PopupColors` is narrowed to foreground content roles only (`content` and
+  `activeContent`). `collapsedContainer`, `expandedContainer`, and `border` now live on
+  `PopupSurfaceStyle` (`PopupSurface.collapsed` and `PopupSurface.expanded`).
+- **Breaking:** `PopupDefaults.blurColors()` is removed; use the material overload of
+  `PopupDefaults.surface(...)` instead.
+- **Breaking:** `PopupStyle.sizeAnimationSpec` (and the corresponding `PopupDefaults.style()`
+  parameter) is removed. The collapsed trigger's resize animation spec is now derived automatically
+  from `PopupStyle.animationSpec` (`SpringSpec`, `TweenSpec`, `SnapSpec`) with
+  `IntSize.VisibilityThreshold`, keeping trigger resizing in lockstep with the morph.
+- **Breaking:** `PopupLayout.maxHeight` changes from `Dp` (`Dp.Unspecified` sentinel) to
+  `PopupMaxHeight` (default `PopupMaxHeight.Fraction(0.6f)`).
+- **Breaking:** `PopupMetrics` is streamlined to shared layout/spacing properties (`@Immutable`):
+  - Shell visual properties (`corner`, `borderWidth`, `collapsedElevation`, `expandedElevation`)
+    moved to `PopupSurfaceStyle`.
+  - `maxHeightFraction` moved to `PopupMaxHeight.Fraction`.
+  - `collapsedTouchTarget` and `rowTouchTargetHeight` are unified into `rowHeight` (`48.dp`).
+  - `collapsedHorizontalPadding` and `rowHorizontalPadding` are unified into `horizontalPadding`
+    (`12.dp`).
+- **Breaking:** `PopupTiming` removes internal thresholds (`visibleEpsilon`,
+  `morphCompleteThreshold`, `borderMinWidth`, `containerMinAlpha`, `shadowStartFraction`) and
+  merges `chevronExpandFadeSpan` / `chevronCollapseFadeSpan` into `chevronFadeSpan` (`0.25f`).
+  Delayed shadow ramping for transparent, un-elevated triggers is now handled automatically by
+  `PopupSurface`.
+- **Synchronous cached section measurement & lower recomposition overhead:**
+  - Replaced asynchronous probe measurement with synchronous `SubcomposeLayout` measurement backed
+    by a per-selector `SectionWidthsCache` that survives expand/collapse cycles and cleans up probe
+    slots immediately after measuring.
+  - Added `AnchorBoundsHolder` so scroll and collapse-resize updates no longer recompose the panel
+    tree; live trigger bounds are read directly in the `Layout` phase.
+  - Closed selectors short-circuit overlay-host and readiness subscriptions so opening sibling
+    popups or prewarming materials never invalidates unrelated selectors.
+  - `PopupOverlayHostState.entries` swaps an immutable list atomically with owner-keyed overlay
+    composition.
+- Internal modularization: separated geometry/placement (`PopupPlacement.kt`), morph interpolation
+  (`PopupInterpolation.kt`), morph surface content (`PopupMorphContent.kt`), flying selected row
+  (`PopupFlyingRow.kt`), shell chrome (`PopupSurface.kt`), and shader prewarming
+  (`PopupSurfacePrewarm.kt`); removed redundant `WindowSize.kt`.
+- Upgraded Gradle wrapper and project dependencies; consolidated repository declarations into
+  `settings.gradle.kts` and dropped the unused `Version` file.
+
+### Fixed
+
+- **No mid-morph corner ballooning for pill/capsule triggers.** Endpoint corner radii are clamped
+  against actual anchor and panel bounds before interpolating (`resolvedMorphCornerPx`), so a large
+  pill radius on a compact trigger stays smooth throughout the morph.
+- **Clean color interpolation across transparent endpoints.** Container fill and border interpolation
+  now preserves the opaque endpoint's hue instead of blending through `Color.Transparent`'s black
+  RGB channels.
+- **Unclipped outer shadows and refraction halos during trigger resize.** `animateContentSize` now
+  sits inside `PopupSurface.Anchor` rather than wrapping it, so its built-in clip never truncates
+  outer shadows or `clipShell = false` glass halos.
+- **Tighter collapse settle threshold.** Lowered the morph `Animatable` `visibilityThreshold` to
+  `0.001f`, eliminating subtle last-frame snapping on collapse handover.
+- **Synchronous measurement, focus restoration, and collapse interaction guards.** Seeded initial
+  list scroll offset on frame 0, refined anchor focus restoration after collapse, and ensured
+  collapsing rows ignore keyboard and click activation.
+
+### Migration guide (2.x → 3.0)
+
+```kotlin
+// Before (2.x)
+PopupSelector(
+    items = items,
+    expanded = expanded,
+    selectedIndex = selectedIndex,
+    onExpandedChange = { expanded = it },
+    onSelect = { selectedIndex = it },
+    style = PopupDefaults.style(
+        colors = PopupDefaults.blurColors(),
+        metrics = PopupMetrics(
+            corner = 12.dp,
+            rowTouchTargetHeight = 44.dp,
+            rowHorizontalPadding = 16.dp,
+        ),
+        timing = PopupTiming(chevronExpandFadeSpan = 0.2f),
+    ),
+    layout = PopupLayout(maxHeight = 300.dp),
+    anchorModifier = Modifier.hazeEffect(parentHazeState, blurStyle),
+    surfaceModifier = Modifier.hazeEffect(rootHazeState, blurStyle),
+)
+
+// After (3.0)
+PopupSelector(
+    items = items,
+    expanded = expanded,
+    selectedIndex = selectedIndex,
+    onExpandedChange = { expanded = it },
+    onSelect = { selectedIndex = it },
+    style = PopupDefaults.style(
+        colors = PopupDefaults.colors(),
+        metrics = PopupMetrics(
+            rowHeight = 44.dp,
+            rowCorner = 12.dp,
+            horizontalPadding = 16.dp,
+        ),
+        timing = PopupTiming(chevronFadeSpan = 0.2f),
+    ),
+    layout = PopupLayout(maxHeight = PopupMaxHeight.Fixed(300.dp)),
+    surface = PopupDefaults.surface(
+        corner = 12.dp,
+        anchor = { Modifier.hazeBlur(HazeInput.Sources(parentHazeState), blurStyle) },
+        panel = { Modifier.hazeBlur(HazeInput.Sources(rootHazeState), blurStyle) },
+    ),
+)
+```
+
+- For custom opaque surfaces without blur, pass `PopupDefaults.surface(corner = ..., collapsed = ..., expanded = ...)` or construct `PopupSurface(...)` directly.
+- If you previously passed `sizeAnimationSpec` to `PopupStyle` / `PopupDefaults.style()`, remove it — trigger resizing now derives its spec automatically from `animationSpec`.
+
 ## [2.1.0] - 2026-09-13
 
 ### Added

@@ -27,7 +27,7 @@ A sleek, fluid morphing popup selector component for **Compose Multiplatform** (
 - 🧭 **Smart Direction Resolution**: Each axis picks its side from the available space — centring on the current selection, hugging the leading edge, or pinning an explicit side (`Top`/`Bottom`, `Start`/`End`) via `PopupVerticalAlignment` / `PopupHorizontalAlignment`.
 - ⌨️ **Keyboard Navigation**: Arrow keys move the cursor, `Enter`/`Space` select, `Esc` dismisses. Fully operable on desktop.
 - 🎨 **Deep Customization**: Fully customizable colors, corner radius, heights, widths, and item slots.
-- 🧩 **Pluggable Visual Effects**: Attach frosted-glass blur (Haze / Blur) or custom backgrounds via `anchorModifier` and `surfaceModifier`.
+- 🧩 **Pluggable Surface Material (`PopupSurface`)**: Configure symmetric collapsed/expanded fills, corners, borders, elevation, clipping, and frosted-glass blur (Haze / miuix-blur) with continuous morph interpolation.
 - 🧱 **Fully Overridable Metrics**: Every size, spacing and animation threshold is a plain data class you can replace wholesale.
 
 ---
@@ -40,7 +40,7 @@ In your module's `build.gradle.kts` (e.g., `commonMain`):
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.viel0320:popupselector:2.1.0")
+            implementation("io.github.viel0320:popupselector:3.0.0")
         }
     }
 }
@@ -213,34 +213,28 @@ PopupSelector(
 
 ---
 
-### 6. Frosted Glass / Background Blur (Optional)
+### 6. Custom Surface & Frosted Glass / Background Blur (Optional)
 
-To use real-time blur libraries like [Haze](https://github.com/chrisbanes/haze), wrap your root layout in `PopupOverlayContainer` (or `PopupOverlayHost`) so the panel shares the same window and drawing tree with `hazeSource` (isolated native `Popup` windows cannot sample parent pixels). Combine with `PopupDefaults.blurColors()` for preconfigured transparent surfaces.
+Container chrome (background, corner radius, shadow, border, and blur) is configured via `PopupDefaults.surface(...)` (or `PopupSurface` directly when not using theme defaults). To use real-time blur or glass libraries like [Haze 2.1](https://github.com/chrisbanes/haze) or `miuix-blur`, wrap your root layout in `PopupOverlayContainer` and pass the material overload of `PopupDefaults.surface(...)`:
 
 > [!IMPORTANT]
 > **Dual-State Background Sampling Setup (Avoiding Color Flickering / Flashing)**
 >
-> During morph animations, the selector smoothly transitions from the collapsed trigger to the expanded panel:
->
-> - **Collapsed State**: Provide a background sampling source (`hazeSource`) beneath the anchor button and pass `anchorModifier = Modifier.hazeEffect(...)`. Note that the button must be layered *on top of* the background layer (not as a child inside the `hazeSource` composable) so Haze can sample behind it.
-> - **Expanded State**: Provide a broader page/screen-level background sampling source (`hazeSource`) so the floating panel can sample correctly even when expanding outside local cards, using `surfaceModifier = Modifier.hazeEffect(...)`.
->
-> Setting up sampling sources for both layers ensures seamless color and blur interpolation during the morph transition without visual glitches or color flashing.
+> - **`anchor`**: Optional modifier for the collapsed trigger, sampling a local background source (`hazeSource`) beneath the button. Omit it (`null`) for panel-only materials — the panel's material layer then fades smoothly with the morph while the collapsed container fades out.
+> - **`panel`**: Samples a screen-level background source (`hazeSource`) and receives a live `shape: () -> RoundedCornerShape` provider when dynamic corner geometry is needed (e.g. `{ shape -> ... }` for Haze Glass or `miuix-blur`, or simply `{ Modifier.hazeBlur(...) }` for standard blur). Set `clipShell = false` for materials that draw their own outer shadows or refraction halos. Overlay hosts automatically prewarm `panel` once per distinct material ahead of first expansion.
 
 ```kotlin
-val rootHazeState = remember { HazeState() }
-val parentHazeState = remember { HazeState() }
+val rootHazeState = rememberHazeState()
+val parentHazeState = rememberHazeState()
+val blurStyle = HazeMaterials.ultraThin()
 
-// Wrap your root/screen in PopupOverlayContainer to enable seamless in-window blur sampling
 PopupOverlayContainer(Modifier.fillMaxSize()) {
-    // 1. Root layer registered as hazeSource (for expanded panel & full-screen blur)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .hazeSource(rootHazeState)
             .padding(16.dp)
     ) {
-        // 2. Direct parent container with background registered as hazeSource (for collapsed anchor button)
         Box(
             modifier = Modifier
                 .background(Color.Blue.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
@@ -253,9 +247,11 @@ PopupOverlayContainer(Modifier.fillMaxSize()) {
                 selectedIndex = selectedIndex,
                 onExpandedChange = { expanded = it },
                 onSelect = { selectedIndex = it },
-                style = PopupDefaults.style(colors = PopupDefaults.blurColors()),
-                anchorModifier = Modifier.hazeEffect(state = parentHazeState, style = HazeMaterials.ultraThin()),
-                surfaceModifier = Modifier.hazeEffect(state = rootHazeState, style = HazeMaterials.ultraThin()),
+                surface = PopupDefaults.surface(
+                    expandedCorner = 14.dp,
+                    anchor = { Modifier.hazeBlur(HazeInput.Sources(parentHazeState), blurStyle) },
+                    panel = { Modifier.hazeBlur(HazeInput.Sources(rootHazeState), blurStyle) },
+                ),
             )
         }
     }
@@ -277,58 +273,57 @@ PopupOverlayContainer(Modifier.fillMaxSize()) {
 | `onSelect`         | `(index: Int) -> Unit`               | *(Required)*            | Callback invoked when an item is selected.                                                               |
 | `modifier`         | `Modifier`                           | `Modifier`              | Modifier applied to the outer layout container.                                                          |
 | `selectedIndex`    | `Int?`                               | `null`                  | Index of the currently selected option.                                                                  |
-| `style`            | `PopupStyle`                         | `PopupDefaults.style()` | Visual configuration: metrics, timing, colours, typography, animation.                                   |
-| `layout`           | `PopupLayout`                        | `PopupLayout()`         | Layout configuration: width, max height, alignment, host.                                                |
-| `anchorModifier`   | `Modifier`                           | `Modifier`              | Modifier applied to the resting collapsed button surface.                                                |
-| `surfaceModifier`  | `Modifier`                           | `Modifier`              | Modifier applied to the expanding floating surface.                                                      |
-| `collapsedContent` | `(@Composable RowScope.() -> Unit)?` | `null`                  | Custom composable slot for the collapsed trigger button. Last, so it can be passed as a trailing lambda. |
+| `style`            | `PopupStyle`                         | `PopupDefaults.style()`   | Visual configuration: foreground colors, metrics, timing, typography, animation.                         |
+| `layout`           | `PopupLayout`                        | `PopupLayout()`           | Layout configuration: width, max height, alignment, host.                                                |
+| `surface`          | `PopupSurface`                       | `PopupDefaults.surface()` | Shell configuration owning background, corners, clipping, shadow, border, and blur effects.              |
+| `collapsedContent` | `(@Composable RowScope.() -> Unit)?` | `null`                    | Custom composable slot for the collapsed trigger button. Last, so it can be passed as a trailing lambda. |
+
+### `PopupSurface`, `PopupSurfaceStyle` & `PopupMaterial`
+
+`PopupSurface` continuously interpolates container fill, corner radius, border color/width, and elevation between two symmetric `PopupSurfaceStyle` endpoints, with an optional `PopupMaterial` for backdrop shaders. `PopupDefaults.surface(...)` provides two theme-aligned overloads — a plain overload (`corner`, `collapsedCorner`, `expandedCorner`) preserving Material 3 colors/elevation, and a material overload (`clipShell`, `anchor`, `panel`) with transparent fills and automatic outline fallback:
+
+| Field       | Type                | Default (`PopupDefaults.surface()`)                    | Description                                                                        |
+| :---------- | :------------------ | :----------------------------------------------------- | :--------------------------------------------------------------------------------- |
+| `collapsed` | `PopupSurfaceStyle` | transparent + 8dp corner + 1dp theme `outline`         | Resting trigger chrome (`container`, `corner`, `border`, `borderWidth`, `elevation`). |
+| `expanded`  | `PopupSurfaceStyle` | theme `surfaceContainerHigh` + 8dp corner + 6dp shadow | Expanded panel chrome (`container`, `corner`, `border`, `borderWidth`, `elevation`).  |
+| `material`  | `PopupMaterial?`    | `null`                                                 | Optional backdrop material (`clipShell`, `anchor`, `panel`).                       |
 
 ### `PopupLayout`
 
 
-| Field                 | Type                       | Default                     | Description                                                                                                          |
-| :---------------------- | :--------------------------- | :---------------------------- | :--------------------------------------------------------------------------------------------------------------------- |
-| `width`               | `PopupWidth`               | `PopupWidth.Wrap`           | Panel width strategy:`Wrap`,`MatchAnchor`,  or `Fixed(width)`.                                                      |
-| `maxHeight`           | `Dp`                       | `Dp.Unspecified`            | Maximum panel height. Unspecified uses 60% of the window height.                                                     |
-| `verticalAlignment`   | `PopupVerticalAlignment`   | `Auto`                      | Vertical placement:`Auto`, `Top`, `Bottom`, `Inherit`. See [Expansion Origin](#4-expansion-origin-popup-alignments). |
-| `horizontalAlignment` | `PopupHorizontalAlignment` | `Auto`                      | Horizontal placement:`Auto`, `Start`, `End`, `Inherit`.                                                              |
-| `host`                | `PopupHostPolicy`          | `PopupHostPolicy.Overlay()` | Where the panel is hosted:`Window` or `Overlay(state?)`.                                                             |
+| Field                 | Type                       | Default                       | Description                                                                                                          |
+| :---------------------- | :--------------------------- | :------------------------------ | :--------------------------------------------------------------------------------------------------------------------- |
+| `width`               | `PopupWidth`               | `PopupWidth.Wrap`             | Panel width strategy: `Wrap`, `MatchAnchor`, or `Fixed(width)`.                                                      |
+| `maxHeight`           | `PopupMaxHeight`           | `PopupMaxHeight.Fraction(0.6f)` | Panel max height strategy: `Fraction(fraction)` or `Fixed(height)`.                                                  |
+| `verticalAlignment`   | `PopupVerticalAlignment`   | `Auto`                        | Vertical placement: `Auto`, `Top`, `Bottom`, `Inherit`. See [Expansion Origin](#4-expansion-origin-popup-alignments). |
+| `horizontalAlignment` | `PopupHorizontalAlignment` | `Auto`                        | Horizontal placement: `Auto`, `Start`, `End`, `Inherit`.                                                             |
+| `host`                | `PopupHostPolicy`          | `PopupHostPolicy.Overlay()`   | Where the panel is hosted: `Window` or `Overlay(state?)`.                                                            |
 
 ### `PopupStyle`
 
 
-| Field               | Type                           | Default                                    | Description                                                 |
-| :-------------------- | :------------------------------- | :------------------------------------------- | :------------------------------------------------------------ |
-| `colors`            | `PopupColors`                  | *(Required)* — `PopupDefaults.colors()`   | Collapsed/expanded containers, border, content, activeContent (the selected row's text colour, defaulting to the theme's primary). |
-| `metrics`           | `PopupMetrics`                 | `PopupMetrics.Default`                     | Sizes, spacing, corner radius, elevations.                  |
-| `timing`            | `PopupTiming`                  | `PopupTiming()`                            | Morph thresholds and stagger constants.                     |
-| `textStyle`         | `TextStyle?`                   | `null`                                     | Typography for labels. Defaults to ambient`LocalTextStyle`. |
-| `animationSpec`     | `AnimationSpec<Float>`         | spring (damping 0.9, medium-low stiffness) | Main morph and reveal animation spec.                       |
-| `sizeAnimationSpec` | `FiniteAnimationSpec<IntSize>` | spring (damping 0.9, medium-low stiffness) | Size change animation spec for the collapsed anchor.        |
-| `autoMarquee`       | `Boolean`                      | `true`                                     | Whether overflowing rows scroll with a marquee.             |
+| Field           | Type                   | Default                                    | Description                                                                                                         |
+| :-------------- | :--------------------- | :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------ |
+| `colors`        | `PopupColors`          | *(Required)* — `PopupDefaults.colors()`    | Foreground `content` and `activeContent` (selected row content color, defaulting to theme primary).                 |
+| `metrics`       | `PopupMetrics`         | `PopupMetrics.Default`                     | Layout sizing and spacing values shared by both states.                                                             |
+| `timing`        | `PopupTiming`          | `PopupTiming()`                            | Chevron fade, stagger constants, and anchor press highlight duration.                                               |
+| `textStyle`     | `TextStyle?`           | `null`                                     | Typography for labels. Defaults to ambient `LocalTextStyle`.                                                        |
+| `animationSpec` | `AnimationSpec<Float>` | spring (damping 0.9, medium-low stiffness) | Main morph animation spec; also drives the collapsed anchor's resize animation so both layers share the same physics.|
+| `autoMarquee`   | `Boolean`              | `true`                                     | Whether overflowing rows scroll with a marquee.                                                                     |
 
 ### `PopupMetrics`
 
-All values are `@Stable` data class fields, so you can override any subset:
+All values are `@Immutable` data class fields, so you can override any subset:
 
-`collapsedHeight` (32.dp) · `collapsedTouchTarget` (48.dp) · `rowTouchTargetHeight` (48.dp) ·
-`rowVerticalSpacing` (4.dp) · `panelVerticalPadding` (8.dp) · `collapsedHorizontalPadding` (16.dp) ·
-`rowHorizontalPadding` (12.dp) · `chevronLeadingPadding` (8.dp) · `countSpacing` (12.dp) ·
-`borderWidth` (1.dp) · `chevronSize` (18.dp) · `rowEnterTranslation` (14.dp) · `edgeMargin` (8.dp) ·
-`maxHeightFraction` (0.6f) · `disabledAlpha` (0.38f) · `corner` (8.dp) · `collapsedElevation` (0.dp) ·
-`expandedElevation` (6.dp)
+`collapsedHeight` (32.dp) · `rowHeight` (48.dp) · `rowCorner` (8.dp) · `rowVerticalSpacing` (4.dp) ·
+`panelVerticalPadding` (8.dp) · `horizontalPadding` (12.dp) · `chevronLeadingPadding` (8.dp) ·
+`countSpacing` (12.dp) · `chevronSize` (18.dp) · `rowEnterTranslation` (14.dp) ·
+`edgeMargin` (8.dp) · `disabledAlpha` (0.38f)
 
 ### `PopupTiming`
 
-`visibleEpsilon` (0.0001f) · `morphCompleteThreshold` (0.999f) · `chevronExpandFadeSpan` (0.25f) ·
-`chevronCollapseFadeSpan` (0.25f) · `staggerBase` (0.15f) · `staggerStep` (0.06f) ·
-`staggerMax` (0.6f) · `borderMinWidth` (0.25f) · `containerMinAlpha` (0.001f) ·
-`shadowStartFraction` (0.85f) · `anchorHighlightFadeMillis` (90 ms)
-
-`shadowStartFraction` delays the expanding surface's shadow until the morph is that far along, so a
-low-elevation shadow doesn't read as a dark rim around transparent containers — set `0f` for an
-always-on ramp. `anchorHighlightFadeMillis` is the collapsed trigger's press/hover highlight fade
-duration.
+`chevronFadeSpan` (0.25f) · `staggerBase` (0.15f) · `staggerStep` (0.06f) ·
+`staggerMax` (0.6f) · `anchorHighlightFadeMillis` (90 ms)
 
 ### `PopupItem`
 

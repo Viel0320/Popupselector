@@ -10,14 +10,19 @@ plugins {
 android {
     // Distinct from :sample's namespace — the manifest merger rejects duplicates.
     namespace = "com.viel.compose.popupselector.sample.android"
-    compileSdk = 37
+    // miuix 0.9.5-beta01 requires Android API 37.2
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.viel.compose.popupselector.sample"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "3.0.0"
     }
 
     compileOptions {

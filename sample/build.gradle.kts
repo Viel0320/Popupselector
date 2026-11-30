@@ -13,7 +13,12 @@ kotlin {
 
     android {
         namespace = "com.viel.compose.popupselector.sample"
-        compileSdk = 37
+        // miuix 0.9.5-beta01 requires Android API 37.2
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 2
+            }
+        }
         minSdk = 24
     }
 

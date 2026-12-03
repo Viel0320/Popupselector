@@ -47,12 +47,7 @@ import com.viel.compose.popupselector.PopupWidth
 import com.viel.compose.popupselector.sample.theme.AppTheme
 import com.viel.compose.popupselector.sample.theme.ThemeMode
 import com.viel.compose.popupselector.textPopupItem
-import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.blur.hazeBlur
-import dev.chrisbanes.haze.blur.materials.HazeMaterials
-import dev.chrisbanes.haze.glass.GlassStyle
-import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -190,35 +185,16 @@ private fun Playground(
         // the shell.
         val popupSurface = when (surface) {
             SurfaceKind.Plain -> PopupDefaults.surface()
-            SurfaceKind.Haze -> {
-                val blurStyle = HazeMaterials.ultraThin()
-                PopupDefaults.surface(
-                    expandedCorner = 14.dp,
-                    anchor = if (anchorMaterial) {
-                        { Modifier.hazeBlur(HazeInput.Sources(parentHazeState), blurStyle) }
-                    } else {
-                        null
-                    },
-                    panel = { Modifier.hazeBlur(HazeInput.Sources(rootHazeState), blurStyle) },
-                )
-            }
-            SurfaceKind.HazeGlass -> PopupDefaults.surface(
-                expandedCorner = 16.dp,
-                clipShell = false,
-                anchor = if (anchorMaterial) {
-                    { shape ->
-                        val glass = remember(shape) { GlassStyle.regular.then { shape(shape) } }
-                        Modifier.hazeGlass(HazeInput.Sources(parentHazeState), glass)
-                    }
-                } else {
-                    null
-                },
-                panel = { shape ->
-                    // Haze 2.1 observes snapshot reads inside style blocks, so reading shape()
-                    // animates refraction and rim geometry per frame without recomposition.
-                    val glass = remember(shape) { GlassStyle.regular.then { shape(shape()) } }
-                    Modifier.hazeGlass(HazeInput.Sources(rootHazeState), glass)
-                },
+            SurfaceKind.Haze -> hazeBlurSurface(
+                parentHazeState = parentHazeState,
+                rootHazeState = rootHazeState,
+                anchorMaterial = anchorMaterial,
+            )
+            SurfaceKind.HazeGlass -> hazeGlassSurface(
+                parentHazeState = parentHazeState,
+                rootHazeState = rootHazeState,
+                isDark = isDark,
+                anchorMaterial = anchorMaterial,
             )
             SurfaceKind.MiuixBlur -> miuixBlurSurface(
                 parentBackdrop = parentBackdrop,

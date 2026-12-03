@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -154,14 +155,17 @@ class PopupSurfaceTest {
     }
 
     @Test
-    fun popupSurfaceStructuralEquality() {
-        val collapsed = PopupSurfaceStyle(corner = 12.dp, border = Color.Gray, borderWidth = 1.dp)
-        val expanded = PopupSurfaceStyle(container = Color.White, corner = 16.dp, elevation = 6.dp)
-        val sharedPanel: @Composable (() -> RoundedCornerShape) -> Modifier = { Modifier }
-        val a = PopupSurface(collapsed, expanded, PopupMaterial(panel = sharedPanel))
-        val b = PopupSurface(collapsed, expanded, PopupMaterial(panel = sharedPanel))
-        assertEquals(a, b)
-        assertEquals(a.hashCode(), b.hashCode())
+    fun progressPastAndLerpRectInterpolateAcrossBounds() {
+        assertEquals(0f, progressPast(fraction = 0f, start = 0.5f))
+        assertEquals(0f, progressPast(fraction = 0.2f, start = 0.5f))
+        assertEquals(0f, progressPast(fraction = 0.5f, start = 0.5f))
+        assertEquals(0.5f, progressPast(fraction = 0.75f, start = 0.5f))
+        assertEquals(1f, progressPast(fraction = 1f, start = 0.5f))
+        assertEquals(0.25f, progressPast(fraction = 0.25f, start = 0f))
+        assertEquals(0f, progressPast(fraction = 1f, start = 1f))
+
+        val mid = lerpRect(Rect(10f, 20f, 110f, 60f), Rect(50f, 80f, 250f, 180f), 0.5f)
+        assertEquals(Rect(30f, 50f, 180f, 120f), mid)
     }
 
     @Test

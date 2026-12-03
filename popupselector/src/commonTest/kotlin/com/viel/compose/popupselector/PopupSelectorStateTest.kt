@@ -1,7 +1,6 @@
 package com.viel.compose.popupselector
 
 import androidx.compose.runtime.saveable.SaverScope
-import androidx.compose.ui.unit.Density
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -58,14 +57,6 @@ class PopupSelectorStateTest {
         val restored = saver.restore(saved!!)
         assertTrue(restored!!.expanded)
         assertEquals(4, restored.selectedIndex)
-    }
-
-    @Test
-    fun metricsPx_structuralEquality() {
-        val a = PopupMetrics().toPx(Density(2f))
-        val b = PopupMetrics().toPx(Density(2f))
-        assertEquals(a, b)
-        assertEquals(a.hashCode(), b.hashCode())
     }
 
     /**

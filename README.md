@@ -40,7 +40,7 @@ In your module's `build.gradle.kts` (e.g., `commonMain`):
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.viel0320:popupselector:3.0.0")
+            implementation("io.github.viel0320:popupselector:3.1.0")
         }
     }
 }
@@ -221,7 +221,7 @@ Container chrome (background, corner radius, shadow, border, and blur) is config
 > **Dual-State Background Sampling Setup (Avoiding Color Flickering / Flashing)**
 >
 > - **`anchor`**: Optional modifier for the collapsed trigger, sampling a local background source (`hazeSource`) beneath the button. Omit it (`null`) for panel-only materials — the panel's material layer then fades smoothly with the morph while the collapsed container fades out.
-> - **`panel`**: Samples a screen-level background source (`hazeSource`) and receives a live `shape: () -> RoundedCornerShape` provider when dynamic corner geometry is needed (e.g. `{ shape -> ... }` for Haze Glass or `miuix-blur`, or simply `{ Modifier.hazeBlur(...) }` for standard blur). Set `clipShell = false` for materials that draw their own outer shadows or refraction halos. Overlay hosts automatically prewarm `panel` once per distinct material ahead of first expansion.
+> - **`panel`**: Samples a screen-level background source (`hazeSource`) and receives a live `shape: () -> RoundedCornerShape` provider when dynamic corner geometry is needed (e.g. `{ shape -> ... }` for Haze Glass or `miuix-blur`, or simply `{ Modifier.hazeBlur(...) }` for standard blur). Set `clipShell = false` for materials that draw their own outer shadows or refraction halos. Overlay hosts prewarm `panel` on demand when the user presses, hovers, or focuses the collapsed trigger ahead of first expansion.
 
 ```kotlin
 val rootHazeState = rememberHazeState()

@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-03
+
+### Changed
+
+- **On-demand material prewarming**: Replaced eager mount-time prewarming with on-demand prewarming triggered on trigger press, hover (`PointerEventPass.Initial`), or focus via a zero-coroutine `Modifier.Node`, backed by a host-owned serial prewarm queue (`PopupOverlayHostState`) that deduplicates across selectors, supports explicit `PopupMaterial.key` variants, and caps concurrent probes to one without dropping rapid pointer-sweep requests.
+- **Realistic prewarm probe geometry & draw-verified teardown**: Sized the hidden prewarm probe to a full panel footprint (`180.dp`, clipped to a `4.dp` corner-straddling viewport near the anchor at `0.004f` alpha) and actively drove two real draw passes before unmounting so responsive glass materials (Haze Glass, `miuix-glass`, `kyant0/backdrop`) compile the same shader paths used during expansion.
+- Upgraded Gradle wrapper (`9.9.3`), Kotlin (`2.5.0`), Compose Multiplatform (`1.13.0`), and sample material dependencies (`haze` `2.2.0`, `miuix` `0.9.5-rc04`, `backdrop` `2.0.2`).
+
+### Fixed
+
+- **No late shadow pop-in or translucent shadow cutout for blur and glass materials**: Expanded the offscreen fade bounds (`48.dp` bleed) for unclipped fading panel materials (`clipShell = false`, `anchor = null`) so Android HWUI no longer clips outer shadows until `alpha == 1f`; unified non-fading `Panel` material layering with `Anchor`; and for transparent or translucent (`alpha < 0.95f`) un-elevated triggers completed backdrop opacity fade-in by `0.35f` before ramping hardware elevation so Android's opaque-occluder shadow hole never bleeds through.
+
 ## [3.0.0] - 2026-11-30
 
 This release introduces a first-class `PopupSurface` shell & backdrop material architecture, a

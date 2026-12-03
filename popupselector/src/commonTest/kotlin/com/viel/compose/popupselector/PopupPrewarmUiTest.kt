@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
@@ -557,45 +558,68 @@ class PopupPrewarmUiTest : BaseComposeUiTest() {
     }
 
     @Test
-    fun prewarmProbeUsesRealisticSizeNearAnchorAndSeesCallSiteContentContext() = runComposeUiTest {
+    fun prewarmProbeUsesRealisticSizeNearAnchorAndSeesCallSiteContentContext() =
+        assertPrewarmProbePlacement(LayoutDirection.Ltr, LayoutDirection.Rtl)
+
+    @Test
+    fun prewarmProbeKeepsWindowCoordinatesInRtlHost() =
+        assertPrewarmProbePlacement(LayoutDirection.Rtl, LayoutDirection.Rtl)
+
+    @Test
+    fun prewarmProbeKeepsWindowCoordinatesForLtrCallSiteInRtlHost() =
+        assertPrewarmProbePlacement(LayoutDirection.Rtl, LayoutDirection.Ltr)
+
+    /** Verify physical coordinates as well as captured direction; a Y-only check misses RTL mirroring. */
+    private fun assertPrewarmProbePlacement(
+        hostDirection: LayoutDirection,
+        callSiteDirection: LayoutDirection,
+    ) = runComposeUiTest {
         val hostState = PopupOverlayHostState()
         var observedDirection: LayoutDirection? = null
         var observedSize: IntSize? = null
         var observedPosition: Offset? = null
+        var windowSize = IntSize.Zero
         var densityValue = 1f
         setContent {
             densityValue = LocalDensity.current.density
-            PopupOverlayContainer(state = hostState) {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    Box(Modifier.fillMaxSize().padding(top = 120.dp, start = 40.dp)) {
-                        TestSelector(
-                            expanded = false,
-                            onExpandedChange = {},
-                            surface = PopupDefaults.surface(expandedCorner = 16.dp) {
-                                observedDirection = LocalLayoutDirection.current
-                                Modifier
-                                    .onSizeChanged { observedSize = it }
-                                    .onGloballyPositioned { observedPosition = it.positionInWindow() }
-                            },
-                            layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
-                        )
+            windowSize = LocalWindowInfo.current.containerSize
+            CompositionLocalProvider(LocalLayoutDirection provides hostDirection) {
+                PopupOverlayContainer(Modifier.fillMaxSize(), state = hostState) {
+                    CompositionLocalProvider(LocalLayoutDirection provides callSiteDirection) {
+                        Box(Modifier.fillMaxSize().padding(top = 120.dp, start = 40.dp)) {
+                            TestSelector(
+                                expanded = false,
+                                onExpandedChange = {},
+                                surface = PopupDefaults.surface(expandedCorner = 16.dp) {
+                                    observedDirection = LocalLayoutDirection.current
+                                    Modifier
+                                        .onSizeChanged { observedSize = it }
+                                        .onGloballyPositioned { observedPosition = it.positionInWindow() }
+                                },
+                                layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
+                            )
+                        }
                     }
                 }
             }
         }
 
+        val anchorBounds = bounds(AnchorTag)
         onNodeWithTag(AnchorTag).performTouchInput { down(center) }
         mainClock.advanceTimeBy(100)
         waitForIdle()
         onNodeWithTag(AnchorTag).performTouchInput { cancel() }
         waitForIdle()
 
-        assertEquals(LayoutDirection.Rtl, observedDirection)
+        assertEquals(callSiteDirection, observedDirection)
         val probeSize = assertNotNull(observedSize)
         assertEquals(PrewarmProbeSize.value, probeSize.width / densityValue, 1f)
         assertEquals(PrewarmProbeSize.value, probeSize.height / densityValue, 1f)
-        // Probe is positioned near the offset anchor rather than stuck at window (0, 0).
         val probePos = assertNotNull(observedPosition)
+        assertTrue(probePos.x >= 0f, "Probe must stay inside the window: $probePos")
+        assertTrue(probePos.x + probeSize.width <= windowSize.width + 1f)
+        assertTrue(probePos.x / densityValue <= anchorBounds.left.value + 1f)
+        assertTrue((probePos.x + probeSize.width) / densityValue >= anchorBounds.left.value - 4f)
         assertTrue(probePos.y / densityValue >= 100f)
         assertEquals(0, hostState.entries.size)
     }

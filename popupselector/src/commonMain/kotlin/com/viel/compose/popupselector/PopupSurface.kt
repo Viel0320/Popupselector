@@ -60,12 +60,43 @@ data class PopupSurfaceStyle(
  *   inside draw/layout/style scopes when dynamic corner geometry is needed.
  */
 @Stable
-data class PopupMaterial(
+@ConsistentCopyVisibility
+data class PopupMaterial private constructor(
     val clipShell: Boolean = true,
     val anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = null,
-    val key: Any? = null,
     val panel: @Composable (shape: () -> RoundedCornerShape) -> Modifier,
-)
+    val key: Any?,
+) {
+    /** Keeps the 3.0 constructor and component order, including trailing panel lambdas. */
+    constructor(
+        clipShell: Boolean = true,
+        anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = null,
+        panel: @Composable (shape: () -> RoundedCornerShape) -> Modifier,
+    ) : this(clipShell, anchor, panel, null)
+
+    /** An explicit key selects this overload without shifting legacy positional arguments. */
+    constructor(
+        clipShell: Boolean = true,
+        anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = null,
+        key: Any?,
+        panel: @Composable (shape: () -> RoundedCornerShape) -> Modifier,
+    ) : this(clipShell, anchor, panel, key)
+
+    /** Retains the 3.0 copy signature while preserving an existing prewarm key. */
+    fun copy(
+        clipShell: Boolean = this.clipShell,
+        anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = this.anchor,
+        panel: @Composable (shape: () -> RoundedCornerShape) -> Modifier = this.panel,
+    ): PopupMaterial = PopupMaterial(clipShell, anchor, panel, key)
+
+    /** Keeps keyed copies public without exposing the reordered primary constructor. */
+    fun copy(
+        clipShell: Boolean = this.clipShell,
+        anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = this.anchor,
+        key: Any?,
+        panel: @Composable (shape: () -> RoundedCornerShape) -> Modifier = this.panel,
+    ): PopupMaterial = PopupMaterial(clipShell, anchor, panel, key)
+}
 
 /**
  * Container shell configuration for both endpoints of a [PopupSelector].

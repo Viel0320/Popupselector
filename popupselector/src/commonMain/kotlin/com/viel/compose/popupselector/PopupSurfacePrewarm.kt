@@ -1,7 +1,8 @@
 package com.viel.compose.popupselector
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -14,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -246,9 +248,11 @@ internal fun prewarmAnchorOffsetPx(
 /**
  * Leaf host inside [PopupOverlayHost] that mounts the single active prewarm probe and drives two
  * real draw passes before advancing [coordinator].
+ * Aligns directly in the host's [BoxScope] so RTL cannot mirror the physical top-left origin
+ * or the absolute window offset.
  */
 @Composable
-internal fun PopupPrewarmProbe(coordinator: PopupPrewarmCoordinator) {
+internal fun BoxScope.PopupPrewarmProbe(coordinator: PopupPrewarmCoordinator) {
     val ticket = coordinator.activeTicket ?: return
     val signature = ticket.signature
 
@@ -272,8 +276,9 @@ internal fun PopupPrewarmProbe(coordinator: PopupPrewarmCoordinator) {
         ticket.contentContext.Provide {
             Box(
                 modifier = Modifier
+                    .align(AbsoluteAlignment.TopLeft)
                     .clearAndSetSemantics { }
-                    .offset {
+                    .absoluteOffset {
                         prewarmAnchorOffsetPx(
                             anchorOrigin = ticket.anchorOrigin(),
                             probeSizePx = probeSizePx,

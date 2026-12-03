@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.1] - 2026-12-03
+
+### Fixed
+
+- Restored 3.0-compatible positional calls, trailing lambdas, `copy`, and destructuring for `PopupMaterial`, and positional style arguments for `PopupDefaults.surface`, while retaining explicit material keys through separate overloads.
+- Kept material prewarm probes inside the window in RTL layouts by using a physical top-left origin and absolute offsets, including when the host and selector use different layout directions.
+
 ## [3.1.0] - 2026-12-03
 
 ### Changed

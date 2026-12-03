@@ -88,7 +88,38 @@ object PopupDefaults {
         expandedCorner: Dp = corner,
         clipShell: Boolean = true,
         anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = null,
-        materialKey: Any? = null,
+        collapsed: PopupSurfaceStyle = PopupSurfaceStyle(
+            corner = collapsedCorner,
+            border = if (clipShell || anchor == null) {
+                MaterialTheme.colorScheme.outline
+            } else {
+                Color.Transparent
+            },
+            borderWidth = if (clipShell || anchor == null) 1.dp else 0.dp,
+        ),
+        expanded: PopupSurfaceStyle = PopupSurfaceStyle(corner = expandedCorner),
+        panel: @Composable (shape: () -> RoundedCornerShape) -> Modifier,
+    ): PopupSurface = surface(
+        corner = corner,
+        collapsedCorner = collapsedCorner,
+        expandedCorner = expandedCorner,
+        clipShell = clipShell,
+        anchor = anchor,
+        materialKey = null,
+        collapsed = collapsed,
+        expanded = expanded,
+        panel = panel,
+    )
+
+    /** Requires an explicit key so legacy positional style arguments keep their 3.0 bindings. */
+    @Composable
+    fun surface(
+        corner: Dp = 8.dp,
+        collapsedCorner: Dp = corner,
+        expandedCorner: Dp = corner,
+        clipShell: Boolean = true,
+        anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = null,
+        materialKey: Any?,
         collapsed: PopupSurfaceStyle = PopupSurfaceStyle(
             corner = collapsedCorner,
             border = if (clipShell || anchor == null) {

@@ -40,7 +40,7 @@ In your module's `build.gradle.kts` (e.g., `commonMain`):
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.viel0320:popupselector:3.1.0")
+            implementation("io.github.viel0320:popupselector:3.1.1")
         }
     }
 }

@@ -21,8 +21,8 @@ android {
         applicationId = "com.viel.compose.popupselector.sample"
         minSdk = 24
         targetSdk = 37
-        versionCode = 4
-        versionName = "3.1.0"
+        versionCode = 5
+        versionName = "3.1.1"
     }
 
     compileOptions {

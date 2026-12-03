@@ -47,12 +47,15 @@ data class PopupSurfaceStyle(
  *
  * When [anchor] is null, the material is panel-only: its layer automatically fades in and out with
  * the morph fraction so foreground rows keep full opacity. In-window [PopupOverlayHost] containers
- * automatically prewarm [panel] once per distinct material lambda ahead of the first expansion.
+ * prewarm [panel] on demand when the user presses, hovers, or focuses the collapsed trigger ahead
+ * of the first expansion.
  *
  * @param clipShell When true, clips the outer shell directly (ideal for blur modifiers that rely on
  *   outer clipping). Set to false for materials that draw their own outer shadow or refraction halo
  *   (such as Haze Glass or miuix-blur), so only inner content clips.
  * @param anchor Optional composable modifier applied to the collapsed trigger shell.
+ * @param key Optional identity distinguishing shader variants that share one [panel] factory lambda
+ *   during material prewarming. Defaults to `panel::class` when null.
  * @param panel Composable modifier applied to the morphing panel shell. Read `shape()` lazily
  *   inside draw/layout/style scopes when dynamic corner geometry is needed.
  */
@@ -60,6 +63,7 @@ data class PopupSurfaceStyle(
 data class PopupMaterial(
     val clipShell: Boolean = true,
     val anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = null,
+    val key: Any? = null,
     val panel: @Composable (shape: () -> RoundedCornerShape) -> Modifier,
 )
 

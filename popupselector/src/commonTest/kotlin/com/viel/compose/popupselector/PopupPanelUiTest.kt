@@ -19,15 +19,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -42,6 +46,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.test.withKeyDown
@@ -942,79 +948,257 @@ class PopupPanelUiTest : BaseComposeUiTest() {
     }
 
     @Test
-    fun panelOnlyCustomSurfacePrewarmsOnceAndUnmountsProbe() = runComposeUiTest {
+    fun panelOnlyCustomSurfacePrewarmsOnPressWithTwoDrawsAndUnmountsPromptly() = runComposeUiTest {
         val hostState = PopupOverlayHostState()
         var panelInvocations = 0
+        var drawCount = 0
+        var hostExecutesDraws = false
         setContent {
             PopupOverlayContainer(state = hostState) {
+                Box(
+                    Modifier
+                        .size(1.dp)
+                        .drawWithContent {
+                            drawContent()
+                            hostExecutesDraws = true
+                        },
+                )
                 TestSelector(
                     expanded = false,
                     onExpandedChange = {},
                     surface = PopupDefaults.surface(expandedCorner = 14.dp) {
                         panelInvocations++
-                        Modifier
+                        Modifier.drawWithContent {
+                            drawContent()
+                            drawCount++
+                        }
                     },
                     layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
                 )
             }
         }
 
+        // Resting selectors must not mount a prewarm probe before interaction.
         mainClock.advanceTimeBy(100)
         waitForIdle()
-        assertTrue(panelInvocations > 0)
+        assertEquals(0, panelInvocations)
+        assertEquals(0, hostState.entries.size)
+
+        // Pressing the trigger mounts the probe in the dedicated prewarm slot without polluting
+        // overlay entries, drives two real draw passes, and tears down promptly.
+        mainClock.autoAdvance = false
+        onNodeWithTag(anchorTag).performTouchInput { down(center) }
+        assertTrue(hostState.hasActivePrewarm)
+        assertEquals(0, hostState.entries.size)
+        var frames = 0
+        while (frames < 12 && (frames < 2 || hostState.hasActivePrewarm)) {
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            frames++
+        }
+        if (hostExecutesDraws) {
+            assertTrue(drawCount >= 2, "Expected at least 2 draws, got $drawCount after $frames frames")
+            assertTrue(frames <= 5, "Expected early teardown after 2 draws, took $frames frames")
+        }
+        assertFalse(hostState.hasActivePrewarm)
+        assertEquals(0, hostState.entries.size)
+
+        onNodeWithTag(anchorTag).performTouchInput { cancel() }
+        mainClock.autoAdvance = true
+        waitForIdle()
+        val afterFirstWarm = panelInvocations
+        assertTrue(afterFirstWarm > 0)
+
+        // Subsequent presses on the same warmed material do not remount a probe.
+        onNodeWithTag(anchorTag).performTouchInput { down(center) }
+        assertFalse(hostState.hasActivePrewarm)
+        mainClock.advanceTimeBy(100)
+        waitForIdle()
+        onNodeWithTag(anchorTag).performTouchInput { cancel() }
+        waitForIdle()
+        assertEquals(afterFirstWarm, panelInvocations)
         assertEquals(0, hostState.entries.size)
     }
 
     @Test
-    fun multipleSelectorsSharingMaterialDeduplicatePrewarmAndSwitchingMaterialRewarms() = runComposeUiTest {
+    fun hoverPrewarmsOnDemandSkipsParentRecomposeAndRewarmsOnMaterialSwitch() = runComposeUiTest {
         val hostState = PopupOverlayHostState()
         var useGlass by mutableStateOf(false)
-        val warmedKinds = mutableListOf<String>()
-        var maxEntries = 0
+        var parentTick by mutableStateOf(0)
+        var blurWarms = 0
+        var glassWarms = 0
+
         setContent {
-            maxEntries = maxOf(maxEntries, hostState.entries.size)
             PopupOverlayContainer(state = hostState) {
-                val activeSurface = if (useGlass) {
-                    PopupDefaults.surface {
-                        warmedKinds.add("glass")
-                        Modifier
-                    }
+                val tick = parentTick
+                val surface = if (useGlass) {
+                    PopupSurface(
+                        material = PopupMaterial {
+                            @Suppress("UNUSED_EXPRESSION")
+                            tick
+                            glassWarms++
+                            Modifier
+                        },
+                    )
                 } else {
-                    PopupDefaults.surface {
-                        warmedKinds.add("blur")
-                        Modifier
-                    }
+                    PopupSurface(
+                        material = PopupMaterial {
+                            @Suppress("UNUSED_EXPRESSION")
+                            tick
+                            blurWarms++
+                            Modifier
+                        },
+                    )
+                }
+                TestSelector(
+                    expanded = false,
+                    onExpandedChange = {},
+                    surface = surface,
+                    layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
+                )
+            }
+        }
+
+        waitForIdle()
+        assertEquals(0, blurWarms)
+
+        onNodeWithTag(anchorTag).performMouseInput { enter(center) }
+        mainClock.advanceTimeBy(100)
+        waitForIdle()
+        val firstBlur = blurWarms
+        assertTrue(firstBlur > 0)
+        assertEquals(0, hostState.entries.size)
+
+        // Unrelated parent recomposition must not trigger another prewarm for the same material.
+        runOnIdle { parentTick++ }
+        onNodeWithTag(anchorTag).performMouseInput {
+            exit()
+            enter(center)
+        }
+        mainClock.advanceTimeBy(100)
+        waitForIdle()
+        assertEquals(firstBlur, blurWarms)
+
+        // Switching materials stays idle until the next interaction intent.
+        runOnIdle { useGlass = true }
+        mainClock.advanceTimeBy(100)
+        waitForIdle()
+        assertEquals(0, glassWarms)
+
+        onNodeWithTag(anchorTag).performMouseInput {
+            exit()
+            enter(center)
+        }
+        mainClock.advanceTimeBy(100)
+        waitForIdle()
+        assertTrue(glassWarms > 0)
+        assertEquals(0, hostState.entries.size)
+    }
+
+    @Test
+    fun multipleSelectorsSharingMaterialDeduplicatePrewarmAcrossHost() = runComposeUiTest {
+        val hostState = PopupOverlayHostState()
+        var panelInvocations = 0
+        setContent {
+            PopupOverlayContainer(state = hostState) {
+                val sharedSurface = PopupDefaults.surface(expandedCorner = 16.dp) {
+                    panelInvocations++
+                    Modifier
                 }
                 val overlayLayout = fixedLayout(PopupHostPolicy.Overlay(hostState))
-                Box {
-                    TestSelector(
+                Box(Modifier.fillMaxSize()) {
+                    PopupSelector(
+                        items = probeItems(),
                         expanded = false,
                         onExpandedChange = {},
-                        surface = activeSurface,
+                        onSelect = {},
+                        modifier = Modifier.testTag("selector-a"),
+                        surface = sharedSurface,
+                        layout = overlayLayout,
                         collapsedContent = { Text("A") },
-                        layout = overlayLayout,
                     )
-                    TestSelector(
+                    PopupSelector(
+                        items = probeItems(),
                         expanded = false,
                         onExpandedChange = {},
-                        surface = activeSurface,
-                        collapsedContent = { Text("B") },
+                        onSelect = {},
+                        modifier = Modifier.padding(top = 80.dp).testTag("selector-b"),
+                        surface = sharedSurface,
                         layout = overlayLayout,
+                        collapsedContent = { Text("B") },
                     )
                 }
             }
         }
 
+        waitForIdle()
+        assertEquals(0, panelInvocations)
+
+        onNodeWithTag("selector-a").performTouchInput { down(center) }
         mainClock.advanceTimeBy(100)
         waitForIdle()
-        assertEquals(1, maxEntries)
-        assertTrue("blur" in warmedKinds)
+        onNodeWithTag("selector-a").performTouchInput { cancel() }
+        waitForIdle()
+        val afterFirst = panelInvocations
+        assertTrue(afterFirst > 0)
         assertEquals(0, hostState.entries.size)
 
-        runOnIdle { useGlass = true }
+        // Interacting with a sibling selector sharing the same material reuses the host's warmed state.
+        onNodeWithTag("selector-b").performTouchInput { down(center) }
         mainClock.advanceTimeBy(100)
         waitForIdle()
-        assertTrue("glass" in warmedKinds)
+        onNodeWithTag("selector-b").performTouchInput { cancel() }
+        waitForIdle()
+        assertEquals(afterFirst, panelInvocations)
+        assertEquals(0, hostState.entries.size)
+    }
+
+    @Test
+    fun keyboardFocusTriggersOnDemandPrewarm() = runComposeUiTest {
+        val hostState = PopupOverlayHostState()
+        val leadFocus = FocusRequester()
+        var inputModeManager: InputModeManager? = null
+        var panelInvocations = 0
+        setContent {
+            inputModeManager = LocalInputModeManager.current
+            PopupOverlayContainer(state = hostState) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .focusRequester(leadFocus)
+                            .focusable()
+                            .testTag("lead-focus"),
+                    )
+                    Box(Modifier.padding(top = 60.dp)) {
+                        TestSelector(
+                            expanded = false,
+                            onExpandedChange = {},
+                            surface = PopupDefaults.surface(expandedCorner = 16.dp) {
+                                panelInvocations++
+                                Modifier
+                            },
+                            layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
+                        )
+                    }
+                }
+            }
+        }
+
+        waitForIdle()
+        assertEquals(0, panelInvocations)
+
+        // Exit Android touch mode so Tab navigation can focus the clickable anchor trigger.
+        runOnIdle {
+            assertNotNull(inputModeManager).requestInputMode(InputMode.Keyboard)
+            leadFocus.requestFocus()
+        }
+        waitForIdle()
+        onNodeWithTag("lead-focus").performKeyInput { pressKey(Key.Tab) }
+        mainClock.advanceTimeBy(120)
+        waitForIdle()
+        onNodeWithText(anchorLabel).assertIsFocused()
+        assertTrue(panelInvocations > 0)
         assertEquals(0, hostState.entries.size)
     }
 
@@ -1022,6 +1206,7 @@ class PopupPanelUiTest : BaseComposeUiTest() {
     fun initiallyExpandedCustomSurfaceSkipsRedundantPrewarmAfterCollapse() = runComposeUiTest {
         val hostState = PopupOverlayHostState()
         var expanded by mutableStateOf(true)
+        var panelInvocations = 0
         val seenOwners = mutableSetOf<Any>()
         setContent {
             hostState.entries.forEach { seenOwners.add(it.owner) }
@@ -1030,7 +1215,10 @@ class PopupPanelUiTest : BaseComposeUiTest() {
                     expanded = expanded,
                     onExpandedChange = { expanded = it },
                     selectedIndex = 0,
-                    surface = PopupDefaults.surface { Modifier },
+                    surface = PopupDefaults.surface {
+                        panelInvocations++
+                        Modifier
+                    },
                     layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
                 )
             }
@@ -1041,10 +1229,75 @@ class PopupPanelUiTest : BaseComposeUiTest() {
 
         runOnIdle { expanded = false }
         settle()
+        val invocationsAfterCollapse = panelInvocations
+
+        onNodeWithTag(anchorTag).performTouchInput { down(center) }
+        assertFalse(hostState.hasActivePrewarm)
         mainClock.advanceTimeBy(100)
         waitForIdle()
+        onNodeWithTag(anchorTag).performTouchInput { cancel() }
+        waitForIdle()
+        assertEquals(invocationsAfterCollapse, panelInvocations)
         assertEquals(0, hostState.entries.size)
         assertEquals(1, seenOwners.size)
+    }
+
+    @Test
+    fun sweepingPointerAcrossDistinctMaterialsQueuesAndPrewarmsBoth() = runComposeUiTest {
+        val hostState = PopupOverlayHostState()
+        var firstWarms = 0
+        var secondWarms = 0
+        setContent {
+            PopupOverlayContainer(state = hostState) {
+                val overlayLayout = fixedLayout(PopupHostPolicy.Overlay(hostState))
+                Box(Modifier.fillMaxSize()) {
+                    PopupSelector(
+                        items = probeItems(),
+                        expanded = false,
+                        onExpandedChange = {},
+                        onSelect = {},
+                        modifier = Modifier.testTag("selector-first"),
+                        surface = PopupDefaults.surface(expandedCorner = 16.dp) {
+                            firstWarms++
+                            Modifier
+                        },
+                        layout = overlayLayout,
+                        collapsedContent = { Text("First") },
+                    )
+                    PopupSelector(
+                        items = probeItems(),
+                        expanded = false,
+                        onExpandedChange = {},
+                        onSelect = {},
+                        modifier = Modifier.padding(top = 80.dp).testTag("selector-second"),
+                        surface = PopupDefaults.surface(expandedCorner = 16.dp, clipShell = false) {
+                            secondWarms++
+                            Modifier
+                        },
+                        layout = overlayLayout,
+                        collapsedContent = { Text("Second") },
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        mainClock.autoAdvance = false
+        onNodeWithTag("selector-first").performMouseInput { enter(center) }
+        mainClock.advanceTimeByFrame()
+        assertTrue(hostState.hasActivePrewarm)
+
+        // Entering a second distinct material selector while the first probe is still running
+        // queues the second request instead of dropping it.
+        onNodeWithTag("selector-first").performMouseInput { exit() }
+        onNodeWithTag("selector-second").performMouseInput { enter(center) }
+
+        mainClock.autoAdvance = true
+        mainClock.advanceTimeBy(300)
+        waitForIdle()
+        assertTrue(firstWarms > 0)
+        assertTrue(secondWarms > 0)
+        assertFalse(hostState.hasActivePrewarm)
     }
 
     @Test
@@ -1064,159 +1317,110 @@ class PopupPanelUiTest : BaseComposeUiTest() {
     }
 
     @Test
-    fun rawPopupMaterialRewarmsOnBranchSwitchSkipsParentRecomposeAndClearsOnUnmount() = runComposeUiTest {
+    fun prewarmProbeYieldsImmediatelyWhenExpandedMidPrewarm() = runComposeUiTest {
         val hostState = PopupOverlayHostState()
-        var useGlass by mutableStateOf(false)
-        var parentTick by mutableStateOf(0)
-        var mounted by mutableStateOf(true)
-        var blurWarms = 0
-        var glassWarms = 0
-        var lastKey: Any? = null
-
+        var expanded by mutableStateOf(false)
+        var maxConcurrentLayers = 0
         setContent {
+            val prewarmLayers = if (hostState.entries.isEmpty() && hostState.hasActivePrewarm) 1 else 0
+            maxConcurrentLayers = maxOf(maxConcurrentLayers, hostState.entries.size + prewarmLayers)
             PopupOverlayContainer(state = hostState) {
-                if (mounted) {
-                    val tick = parentTick
-                    val surface = if (useGlass) {
-                        PopupSurface(
-                            material = PopupMaterial {
-                                @Suppress("UNUSED_EXPRESSION")
-                                tick
-                                glassWarms++
-                                Modifier
-                            },
-                        )
-                    } else {
-                        PopupSurface(
-                            material = PopupMaterial {
-                                @Suppress("UNUSED_EXPRESSION")
-                                tick
-                                blurWarms++
-                                Modifier
-                            },
-                        )
-                    }
-                    lastKey = surface.material?.let(::prewarmKeyOf)
-                    TestSelector(
-                        expanded = false,
-                        onExpandedChange = {},
-                        surface = surface,
-                        layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
-                    )
-                }
+                TestSelector(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it },
+                    selectedIndex = 0,
+                    surface = PopupDefaults.surface(expandedCorner = 16.dp) { Modifier },
+                    layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
+                )
             }
         }
-
-        mainClock.advanceTimeBy(100)
-        waitForIdle()
-        val firstBlur = blurWarms
-        assertTrue(firstBlur > 0)
-        assertEquals(0, hostState.entries.size)
-
-        runOnIdle { parentTick++ }
-        mainClock.advanceTimeBy(100)
-        waitForIdle()
-        assertEquals(firstBlur, blurWarms)
-
-        runOnIdle { useGlass = true }
-        mainClock.advanceTimeBy(100)
-        waitForIdle()
-        assertTrue(glassWarms > 0)
-        val glassKey = assertNotNull(lastKey)
-        assertTrue(hostState.isMaterialWarmed(glassKey))
-
-        runOnIdle { mounted = false }
-        waitForIdle()
-        assertFalse(hostState.isMaterialWarmed(glassKey))
-    }
-
-    @Test
-    fun siblingDoesNotMarkMaterialWarmedWhenPrewarmOwnerUnmountsEarly() = runComposeUiTest {
-        val hostState = PopupOverlayHostState()
-        var showOwner by mutableStateOf(true)
-        var showLatecomer by mutableStateOf(false)
-        var panelRuns = 0
-        var trackedKey: Any? = null
 
         mainClock.autoAdvance = false
-        setContent {
-            PopupOverlayContainer(state = hostState) {
-                val shared = PopupDefaults.surface {
-                    panelRuns++
-                    Modifier
-                }
-                trackedKey = shared.material?.let(::prewarmKeyOf)
-                val overlayLayout = fixedLayout(PopupHostPolicy.Overlay(hostState))
-                Box {
-                    if (showOwner) {
-                        TestSelector(
-                            expanded = false,
-                            onExpandedChange = {},
-                            surface = shared,
-                            collapsedContent = { Text("A") },
-                            layout = overlayLayout,
-                        )
-                    }
-                    TestSelector(
-                        expanded = false,
-                        onExpandedChange = {},
-                        surface = shared,
-                        collapsedContent = { Text("B") },
-                        layout = overlayLayout,
-                    )
-                    if (showLatecomer) {
-                        TestSelector(
-                            expanded = false,
-                            onExpandedChange = {},
-                            surface = shared,
-                            collapsedContent = { Text("C") },
-                            layout = overlayLayout,
-                        )
-                    }
-                }
-            }
-        }
-
+        onNodeWithTag(anchorTag).performTouchInput { down(center) }
         mainClock.advanceTimeByFrame()
-        showOwner = false
-        mainClock.advanceTimeBy(100)
-        val key = assertNotNull(trackedKey)
-        assertFalse(hostState.isMaterialWarmed(key))
+        assertTrue(hostState.hasActivePrewarm)
         assertEquals(0, hostState.entries.size)
 
-        val before = panelRuns
-        showLatecomer = true
+        // Expanding while the probe is active tears down the probe immediately so layers never overlap.
+        onNodeWithTag(anchorTag).performTouchInput { up() }
         mainClock.autoAdvance = true
-        mainClock.advanceTimeBy(100)
-        waitForIdle()
-        assertTrue(panelRuns > before)
-        assertTrue(hostState.isMaterialWarmed(key))
-        assertEquals(0, hostState.entries.size)
+        settle()
+        assertTrue(expanded)
+        assertFalse(hostState.hasActivePrewarm)
+        assertEquals(1, hostState.entries.size)
+        assertEquals(1, maxConcurrentLayers)
     }
 
     @Test
-    fun prewarmProbeSeesCallSiteContentContext() = runComposeUiTest {
+    fun tapCompletingPrewarmDuringPressStillExpandsOnRelease() = runComposeUiTest {
         val hostState = PopupOverlayHostState()
-        var observed: LayoutDirection? = null
+        var expanded by mutableStateOf(false)
         setContent {
             PopupOverlayContainer(state = hostState) {
+                TestSelector(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it },
+                    selectedIndex = 0,
+                    surface = PopupDefaults.surface(expandedCorner = 16.dp) { Modifier },
+                    layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
+                )
+            }
+        }
+
+        // Simulate a realistic ~100ms touch where prewarming finishes while the finger is still down.
+        onNodeWithTag(anchorTag).performTouchInput { down(center) }
+        mainClock.advanceTimeBy(120)
+        waitForIdle()
+        assertEquals(0, hostState.entries.size)
+
+        onNodeWithTag(anchorTag).performTouchInput { up() }
+        settle()
+        assertTrue(expanded)
+        assertEquals(1, hostState.entries.size)
+    }
+
+    @Test
+    fun prewarmProbeUsesRealisticSizeNearAnchorAndSeesCallSiteContentContext() = runComposeUiTest {
+        val hostState = PopupOverlayHostState()
+        var observedDirection: LayoutDirection? = null
+        var observedSize: IntSize? = null
+        var observedPosition: Offset? = null
+        var densityValue = 1f
+        setContent {
+            densityValue = LocalDensity.current.density
+            PopupOverlayContainer(state = hostState) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    TestSelector(
-                        expanded = false,
-                        onExpandedChange = {},
-                        surface = PopupDefaults.surface {
-                            observed = LocalLayoutDirection.current
-                            Modifier
-                        },
-                        layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
-                    )
+                    Box(Modifier.fillMaxSize().padding(top = 120.dp, start = 40.dp)) {
+                        TestSelector(
+                            expanded = false,
+                            onExpandedChange = {},
+                            surface = PopupDefaults.surface(expandedCorner = 16.dp) {
+                                observedDirection = LocalLayoutDirection.current
+                                Modifier
+                                    .onSizeChanged { observedSize = it }
+                                    .onGloballyPositioned { observedPosition = it.positionInWindow() }
+                            },
+                            layout = fixedLayout(PopupHostPolicy.Overlay(hostState)),
+                        )
+                    }
                 }
             }
         }
 
+        onNodeWithTag(anchorTag).performTouchInput { down(center) }
         mainClock.advanceTimeBy(100)
         waitForIdle()
-        assertEquals(LayoutDirection.Rtl, observed)
+        onNodeWithTag(anchorTag).performTouchInput { cancel() }
+        waitForIdle()
+
+        assertEquals(LayoutDirection.Rtl, observedDirection)
+        val probeSize = assertNotNull(observedSize)
+        assertEquals(PrewarmProbeSize.value, probeSize.width / densityValue, 1f)
+        assertEquals(PrewarmProbeSize.value, probeSize.height / densityValue, 1f)
+        // Probe is positioned near the offset anchor rather than stuck at window (0, 0).
+        val probePos = assertNotNull(observedPosition)
+        assertTrue(probePos.y / densityValue >= 100f)
+        assertEquals(0, hostState.entries.size)
     }
 
     @Test

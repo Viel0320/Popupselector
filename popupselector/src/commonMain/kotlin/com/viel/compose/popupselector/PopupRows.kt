@@ -30,19 +30,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusEventModifierNode
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.lerp
 import kotlin.math.roundToInt
 
@@ -71,6 +79,7 @@ internal fun CollapsedAnchor(
     surface: PopupSurface,
     focusRequester: FocusRequester,
     onClick: () -> Unit,
+    onPrewarmIntent: (() -> Unit)?,
     onVisualBoundsMeasured: (Rect) -> Unit,
 ) {
     val metrics = style.metrics
@@ -98,6 +107,7 @@ internal fun CollapsedAnchor(
         modifier = Modifier
             .defaultMinSize(minHeight = metrics.rowHeight)
             .focusRequester(focusRequester)
+            .prewarmOnIntent(onPrewarmIntent)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -384,3 +394,45 @@ internal fun selectedRowContentColor(style: PopupStyle): Color =
 /** [alpha] dimmed by the standard disabled opacity unless [item] is enabled. */
 internal fun revealAlphaFor(item: PopupItem, alpha: Float, metrics: PopupMetrics): Float =
     if (item.enabled) alpha else alpha * metrics.disabledAlpha
+
+/**
+ * Observes press, pointer enter, and keyboard focus ahead of `clickable` without allocating a
+ * pointer coroutine or consuming events.
+ */
+private fun Modifier.prewarmOnIntent(onIntent: (() -> Unit)?): Modifier =
+    if (onIntent != null) this then PrewarmIntentElement(onIntent) else this
+
+private data class PrewarmIntentElement(
+    val onIntent: () -> Unit,
+) : ModifierNodeElement<PrewarmIntentNode>() {
+    override fun create(): PrewarmIntentNode = PrewarmIntentNode(onIntent)
+
+    override fun update(node: PrewarmIntentNode) {
+        node.onIntent = onIntent
+    }
+}
+
+private class PrewarmIntentNode(
+    var onIntent: () -> Unit,
+) : Modifier.Node(), PointerInputModifierNode, FocusEventModifierNode {
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize,
+    ) {
+        if (
+            pass == PointerEventPass.Initial &&
+            (pointerEvent.type == PointerEventType.Press || pointerEvent.type == PointerEventType.Enter)
+        ) {
+            onIntent()
+        }
+    }
+
+    override fun onCancelPointerInput() = Unit
+
+    override fun onFocusEvent(focusState: FocusState) {
+        if (focusState.isFocused) {
+            onIntent()
+        }
+    }
+}

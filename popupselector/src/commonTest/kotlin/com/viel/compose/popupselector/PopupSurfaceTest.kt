@@ -13,14 +13,20 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PopupSurfaceTest {
@@ -189,5 +195,87 @@ class PopupSurfaceTest {
         assertEquals(0.9f, fallback.dampingRatio)
         assertEquals(Spring.StiffnessMediumLow, fallback.stiffness)
         assertEquals(IntSize.VisibilityThreshold, fallback.visibilityThreshold)
+    }
+
+    @Test
+    fun prewarmProbeOffsetAlignsViewportAcrossCornerArcApexAndGuardsNonFiniteInputs() {
+        // Zero corner radius stays pinned to the origin without negative shift.
+        assertEquals(0, prewarmProbeOffsetPx(expandedCornerPx = 0f, probeSizePx = 180f, viewportSizePx = 4f))
+        // Typical corner radius straddles the top-left arc apex across outer shadow, rim, and interior.
+        assertEquals(-3, prewarmProbeOffsetPx(expandedCornerPx = 16f, probeSizePx = 180f, viewportSizePx = 4f))
+        // Oversized pill radius clamps to half the probe dimension.
+        assertEquals(
+            prewarmProbeOffsetPx(expandedCornerPx = 90f, probeSizePx = 180f, viewportSizePx = 4f),
+            prewarmProbeOffsetPx(expandedCornerPx = 300f, probeSizePx = 180f, viewportSizePx = 4f),
+        )
+        // Non-finite or non-positive inputs safely fall back to zero instead of throwing.
+        assertEquals(0, prewarmProbeOffsetPx(Float.NaN, 180f, 4f))
+        assertEquals(0, prewarmProbeOffsetPx(Float.POSITIVE_INFINITY, 180f, 4f))
+        assertEquals(0, prewarmProbeOffsetPx(16f, 0f, 4f))
+        assertEquals(0, prewarmProbeOffsetPx(16f, -10f, 4f))
+        assertEquals(0, prewarmProbeOffsetPx(16f, 180f, 0f))
+
+        assertEquals(
+            IntOffset(0, 0),
+            prewarmAnchorOffsetPx(Offset(-20f, Float.NaN), probeSizePx = 180f, windowSize = IntSize(400, 800)),
+        )
+        assertEquals(
+            IntOffset(48, 120),
+            prewarmAnchorOffsetPx(Offset(48.2f, 119.8f), probeSizePx = 180f, windowSize = IntSize(400, 800)),
+        )
+        // Bottom-end anchors clamp inward so the 180dp probe remains inside the window bounds.
+        assertEquals(
+            IntOffset(220, 620),
+            prewarmAnchorOffsetPx(Offset(380f, 790f), probeSizePx = 180f, windowSize = IntSize(400, 800)),
+        )
+    }
+
+    @Test
+    fun prewarmCoordinatorQueuesConcurrentRequestsSupportsExplicitKeysAndEvictsOldest() {
+        val sharedFactory: @Composable (() -> RoundedCornerShape) -> Modifier = { Modifier }
+        val blurSurface = PopupSurface(material = PopupMaterial(key = "blur", panel = sharedFactory))
+        val glassSurface = PopupSurface(material = PopupMaterial(key = "glass", panel = sharedFactory))
+        val first = prewarmSignatureOf(blurSurface)!!
+        val second = prewarmSignatureOf(glassSurface)!!
+        assertNotEquals(first, second)
+
+        val context = PopupContentContext(
+            contentColor = Color.Black,
+            textStyle = TextStyle.Default,
+            absoluteTonalElevation = 0.dp,
+            layoutDirection = LayoutDirection.Ltr,
+            popupAlignment = null,
+        )
+        val coordinator = PopupPrewarmCoordinator()
+
+        coordinator.request(first, blurSurface, context) { Offset.Zero }
+        assertEquals(first, coordinator.activeTicket?.signature)
+
+        // A second request arriving mid-probe stays queued rather than being dropped or overlapping.
+        coordinator.request(second, glassSurface, context) { Offset.Zero }
+        assertEquals(first, coordinator.activeTicket?.signature)
+
+        coordinator.finish(first)
+        assertTrue(coordinator.isWarmed(first))
+        assertEquals(second, coordinator.activeTicket?.signature)
+
+        coordinator.cancel(second)
+        assertFalse(coordinator.isWarmed(second))
+        assertNull(coordinator.activeTicket)
+
+        // Filling beyond capacity evicts the earliest signature so cache memory stays bounded.
+        for (i in 1..PopupPrewarmCoordinator.MaxWarmedSignatures) {
+            coordinator.markWarmed(PrewarmSignature(materialKey = "K$i", clipShell = true, isRounded = true))
+        }
+        assertFalse(coordinator.isWarmed(first))
+        assertTrue(
+            coordinator.isWarmed(
+                PrewarmSignature(
+                    materialKey = "K${PopupPrewarmCoordinator.MaxWarmedSignatures}",
+                    clipShell = true,
+                    isRounded = true,
+                ),
+            ),
+        )
     }
 }

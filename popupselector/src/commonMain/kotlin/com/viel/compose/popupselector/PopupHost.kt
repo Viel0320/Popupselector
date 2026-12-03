@@ -66,11 +66,11 @@ class PopupOverlayHostState {
     internal var entries: List<Entry> by mutableStateOf(emptyList())
         private set
 
-    // Ref-counted per attached selector so the root host drops keys (and any captured closures)
-    // as soon as the last selector using a material leaves composition.
-    private val attachedMaterialCounts = mutableMapOf<Any, Int>()
-    private val warmedMaterialKeys = mutableSetOf<Any>()
-    private val warmingMaterialKeys = mutableSetOf<Any>()
+    internal val prewarm = PopupPrewarmCoordinator()
+
+    /** Whether a material prewarm probe is currently active in this host. */
+    internal val hasActivePrewarm: Boolean
+        get() = prewarm.activeTicket != null
 
     /**
      * Registers or replaces the content for [owner].
@@ -100,50 +100,6 @@ class PopupOverlayHostState {
         if (entries.none { it.owner == owner }) return
         entries = entries.filterNot { it.owner == owner }
     }
-
-    /** Retains prewarm tracking for [materialKey] while at least one selector uses it. */
-    internal fun attachMaterial(materialKey: Any) {
-        attachedMaterialCounts[materialKey] = (attachedMaterialCounts[materialKey] ?: 0) + 1
-    }
-
-    /** Releases prewarm tracking when a selector unmounts or switches materials. */
-    internal fun detachMaterial(materialKey: Any) {
-        val remaining = (attachedMaterialCounts[materialKey] ?: 0) - 1
-        if (remaining > 0) {
-            attachedMaterialCounts[materialKey] = remaining
-        } else {
-            attachedMaterialCounts.remove(materialKey)
-            warmingMaterialKeys.remove(materialKey)
-            warmedMaterialKeys.remove(materialKey)
-        }
-    }
-
-    /** Whether [materialKey] has already completed warming in this host. */
-    internal fun isMaterialWarmed(materialKey: Any): Boolean = materialKey in warmedMaterialKeys
-
-    /** Records [materialKey] as already warmed (e.g. when a real panel mounts first). */
-    internal fun markMaterialWarmed(materialKey: Any) {
-        warmingMaterialKeys.remove(materialKey)
-        if (materialKey in attachedMaterialCounts) {
-            warmedMaterialKeys.add(materialKey)
-        }
-    }
-
-    /** Claims prewarm ownership for [materialKey]; false when already warmed or in progress. */
-    internal fun tryBeginPrewarm(materialKey: Any): Boolean =
-        materialKey !in warmedMaterialKeys && warmingMaterialKeys.add(materialKey)
-
-    /** Marks prewarming complete only if the claim is still active and attached. */
-    internal fun finishPrewarm(materialKey: Any) {
-        if (warmingMaterialKeys.remove(materialKey) && materialKey in attachedMaterialCounts) {
-            warmedMaterialKeys.add(materialKey)
-        }
-    }
-
-    /** Releases an unfinished prewarm claim if the owning selector unmounts mid-warm. */
-    internal fun cancelPrewarm(materialKey: Any) {
-        warmingMaterialKeys.remove(materialKey)
-    }
 }
 
 /** Creates and remembers a [PopupOverlayHostState]. */
@@ -167,12 +123,18 @@ fun PopupOverlayHost(
     modifier: Modifier = Modifier,
     state: PopupOverlayHostState? = LocalPopupOverlayHost.current,
 ) {
-    val entries = state?.entries?.takeIf { it.isNotEmpty() } ?: return
+    if (state == null) return
+    val entries = state.entries
+    val showPrewarm = entries.isEmpty() && state.prewarm.activeTicket != null
+    if (entries.isEmpty() && !showPrewarm) return
 
     Box(
         modifier = modifier.fillMaxSize(),
         propagateMinConstraints = false,
     ) {
+        if (showPrewarm) {
+            PopupPrewarmProbe(coordinator = state.prewarm)
+        }
         // Key each overlay by its owner rather than by position so independent unregistrations
         // never hand a removed overlay's remembered state slot to its neighbour mid-flight.
         entries.forEach { entry ->

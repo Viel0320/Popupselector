@@ -31,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -258,6 +259,7 @@ object PopupDefaults {
         expandedCorner: Dp = corner,
         clipShell: Boolean = true,
         anchor: (@Composable (shape: RoundedCornerShape) -> Modifier)? = null,
+        materialKey: Any? = null,
         collapsed: PopupSurfaceStyle = PopupSurfaceStyle(
             corner = collapsedCorner,
             border = if (clipShell || anchor == null) {
@@ -275,6 +277,7 @@ object PopupDefaults {
         material = PopupMaterial(
             clipShell = clipShell,
             anchor = anchor,
+            key = materialKey,
             panel = panel,
         ),
     )
@@ -458,6 +461,8 @@ fun PopupSelector(
 
     val overlayOwner = remember { Any() }
     val sectionCache = remember { SectionWidthsCache() }
+    val prewarmBridge = remember(anchorHolder) { PrewarmBridge { anchorHolder.current.topLeft } }
+    val prewarmIntentHandler = remember(prewarmBridge) { { prewarmBridge.onIntent() } }
 
     // Stabilized callbacks: a caller passing fresh lambdas every recomposition must not force the
     // panel context (and with it the whole host chain) to rebuild.
@@ -471,12 +476,26 @@ fun PopupSelector(
         // Short-circuit on morph.isVisible first so closed selectors never subscribe to isReady on
         // initial composition, avoiding a redundant post-layout recomposition pass.
         val panelMounted = morph.isVisible && anchorHolder.isReady
-
-        PopupSurfacePrewarm(
-            surface = surface,
-            overlayHost = targetOverlayHost,
-            active = morph.isVisible,
-        )
+        val prewarmSignature = if (targetOverlayHost != null) prewarmSignatureOf(surface) else null
+        if (targetOverlayHost != null && prewarmSignature != null) {
+            if (morph.isVisible) {
+                if (!targetOverlayHost.prewarm.isWarmed(prewarmSignature)) {
+                    SideEffect {
+                        targetOverlayHost.prewarm.markWarmed(prewarmSignature)
+                    }
+                }
+            } else {
+                val capturedContext = PopupContentContext.capture()
+                SideEffect {
+                    prewarmBridge.bind(
+                        host = targetOverlayHost,
+                        signature = prewarmSignature,
+                        surface = surface,
+                        contentContext = capturedContext,
+                    )
+                }
+            }
+        }
 
         Box(
             modifier = modifier,
@@ -486,7 +505,7 @@ fun PopupSelector(
                 modifier = Modifier
                     .graphicsLayer {
                         // Short-circuit before hasOwner so closed selectors do not subscribe to
-                        // overlay host entries and invalidate when sibling popups open or prewarm.
+                        // overlay host entries and invalidate when sibling popups open.
                         alpha = if (
                             panelMounted &&
                                 morph.isVisible &&
@@ -508,6 +527,7 @@ fun PopupSelector(
                     surface = surface,
                     focusRequester = anchorFocusRequester,
                     onClick = { onExpandedChange(!expanded) },
+                    onPrewarmIntent = if (prewarmSignature != null) prewarmIntentHandler else null,
                     onVisualBoundsMeasured = anchorHolder::update,
                 )
             }
@@ -561,6 +581,44 @@ fun PopupSelector(
         ProvideTextStyle(style.textStyle, content = contentScope)
     } else {
         contentScope()
+    }
+}
+
+/**
+ * Non-snapshot holder forwarding the latest call-site prewarm inputs to [PopupPrewarmCoordinator]
+ * on trigger interaction without recomposing [PopupSelector].
+ */
+private class PrewarmBridge(
+    private val anchorOrigin: () -> Offset,
+) {
+    private var host: PopupOverlayHostState? = null
+    private var signature: PrewarmSignature? = null
+    private var surface: PopupSurface? = null
+    private var contentContext: PopupContentContext? = null
+
+    fun bind(
+        host: PopupOverlayHostState,
+        signature: PrewarmSignature,
+        surface: PopupSurface,
+        contentContext: PopupContentContext,
+    ) {
+        this.host = host
+        this.signature = signature
+        this.surface = surface
+        this.contentContext = contentContext
+    }
+
+    fun onIntent() {
+        val targetHost = host ?: return
+        val sig = signature ?: return
+        val targetSurface = surface ?: return
+        val context = contentContext ?: return
+        targetHost.prewarm.request(
+            signature = sig,
+            surface = targetSurface,
+            contentContext = context,
+            anchorOrigin = anchorOrigin,
+        )
     }
 }
 

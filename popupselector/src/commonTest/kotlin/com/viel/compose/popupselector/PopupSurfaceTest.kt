@@ -19,7 +19,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class PopupSurfaceTest {
 
@@ -85,13 +87,64 @@ class PopupSurfaceTest {
     }
 
     @Test
-    fun lerpElevationPxDelaysOnlyFromTransparentUnElevatedAnchor() {
-        assertEquals(0f, lerpElevationPx(0f, 12f, collapsedHasFill = false, fraction = 0.5f))
-        assertEquals(0f, lerpElevationPx(0f, 12f, collapsedHasFill = false, fraction = 0.85f))
-        assertEquals(12f, lerpElevationPx(0f, 12f, collapsedHasFill = false, fraction = 1f))
+    fun lerpElevationPxHandsOffAfterOpaqueThresholdAndDetectsTranslucentTriggers() {
+        assertEquals(0f, lerpElevationPx(0f, 12f, delayForBackdrop = true, fraction = 0f), 0.001f)
+        assertEquals(
+            0f,
+            lerpElevationPx(0f, 12f, delayForBackdrop = true, fraction = TransparentElevationStartFraction),
+            0.001f,
+        )
+        assertEquals(
+            6f,
+            lerpElevationPx(
+                0f,
+                12f,
+                delayForBackdrop = true,
+                fraction = (TransparentElevationStartFraction + 1f) / 2f,
+            ),
+            0.01f,
+        )
+        assertEquals(12f, lerpElevationPx(0f, 12f, delayForBackdrop = true, fraction = 1f), 0.001f)
 
-        assertEquals(6f, lerpElevationPx(0f, 12f, collapsedHasFill = true, fraction = 0.5f))
-        assertEquals(8f, lerpElevationPx(4f, 12f, collapsedHasFill = false, fraction = 0.5f))
+        assertEquals(1f, backdropFadeProgress(TransparentElevationStartFraction, completeBeforeElevation = true), 0.001f)
+        assertEquals(0.5f, backdropFadeProgress(0.5f, completeBeforeElevation = false), 0.001f)
+
+        assertEquals(6f, lerpElevationPx(0f, 12f, delayForBackdrop = false, fraction = 0.5f), 0.001f)
+        assertEquals(8f, lerpElevationPx(4f, 12f, delayForBackdrop = true, fraction = 0.5f), 0.001f)
+
+        val elevatedExpanded = PopupSurfaceStyle(container = Color.White, elevation = 6.dp)
+        // Transparent and low-alpha tonal triggers both require opaque handoff before elevation.
+        assertTrue(needsOpaqueElevationHandoff(PopupSurfaceStyle(), elevatedExpanded, material = null))
+        assertTrue(
+            needsOpaqueElevationHandoff(
+                collapsed = PopupSurfaceStyle(container = Color.White.copy(alpha = 0.12f)),
+                expanded = elevatedExpanded,
+                material = null,
+            ),
+        )
+        // Opaque triggers or anchored backdrop materials can ramp elevation linearly from frame 0.
+        assertFalse(
+            needsOpaqueElevationHandoff(
+                collapsed = PopupSurfaceStyle(container = Color.White.copy(alpha = 0.98f)),
+                expanded = elevatedExpanded,
+                material = null,
+            ),
+        )
+        assertFalse(
+            needsOpaqueElevationHandoff(
+                collapsed = PopupSurfaceStyle(),
+                expanded = PopupSurfaceStyle(elevation = 6.dp),
+                material = PopupMaterial(anchor = { Modifier }) { Modifier },
+            ),
+        )
+        // Non-occluding translucent expanded surfaces without a material skip accelerated handoff.
+        assertFalse(
+            needsOpaqueElevationHandoff(
+                collapsed = PopupSurfaceStyle(),
+                expanded = PopupSurfaceStyle(container = Color.White.copy(alpha = 0.3f), elevation = 6.dp),
+                material = null,
+            ),
+        )
     }
 
     @Test

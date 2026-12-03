@@ -17,12 +17,19 @@ internal const val BorderMinAlpha = 0.01f
 /** Minimum container alpha before the morphing fill is skipped. */
 internal const val ContainerMinAlpha = 0.001f
 
+/** Minimum container alpha treated as opaque enough to hide hardware shadow cutouts. */
+internal const val OpaqueBackdropMinAlpha = 0.95f
+
 /**
- * Morph progress at which elevation starts ramping when expanding from a transparent, un-elevated
- * collapsed trigger. Drawing elevation behind a nearly transparent fill darkens the whole surface
- * interior rather than reading as depth.
+ * Morph progress at which a non-opaque, un-elevated trigger finishes fading its panel backdrop
+ * to full opacity and begins ramping [androidx.compose.ui.graphics.GraphicsLayerScope.shadowElevation].
+ *
+ * Android HWUI punches an opaque-occluder hole inside hardware shadows, which shows through as a
+ * dark gray inset frame whenever elevation is drawn behind a semi-transparent surface. Completing
+ * the backdrop fade before elevation starts eliminates that artifact while still leaving 65% of
+ * the morph for a smooth shadow rise (and symmetric fade-out before collapse transparency).
  */
-private const val TransparentShadowStartFraction = 0.85f
+internal const val TransparentElevationStartFraction = 0.35f
 
 /**
  * Rescales the progress past [start] onto `[0, 1]`: zero until [start], then the remaining progress
@@ -73,18 +80,60 @@ internal fun morphCornerPx(
 ): Float = lerp(collapsedCornerPx, expandedCornerPx, fraction.coerceIn(0f, 1f))
 
 /**
- * Interpolates elevation between endpoints, delaying the ramp when expanding from a transparent,
- * un-elevated anchor so low elevation does not tint the translucent interior gray.
+ * Whether expanding from [collapsed] into [expanded] with [material] must complete its panel
+ * backdrop fade before ramping hardware elevation.
+ *
+ * True when an un-elevated trigger lacks an opaque fill or anchor material (including translucent
+ * tonal fills that would still expose Android's shadow cutout), while the expanded endpoint provides
+ * an occluding fill or material.
+ */
+internal fun needsOpaqueElevationHandoff(
+    collapsed: PopupSurfaceStyle,
+    expanded: PopupSurfaceStyle,
+    material: PopupMaterial?,
+): Boolean {
+    if (collapsed.elevation.value > 0f || expanded.elevation.value <= 0f) return false
+    val collapsedOccludes =
+        collapsed.container.alpha >= OpaqueBackdropMinAlpha || material?.anchor != null
+    if (collapsedOccludes) return false
+    return expanded.container.alpha >= OpaqueBackdropMinAlpha || material != null
+}
+
+/**
+ * Returns the backdrop fade progress for a morphing panel.
+ *
+ * When [completeBeforeElevation] is true, the backdrop reaches full opacity by
+ * [TransparentElevationStartFraction] so hardware elevation never bleeds through a translucent
+ * interior.
+ */
+internal fun backdropFadeProgress(
+    fraction: Float,
+    completeBeforeElevation: Boolean,
+): Float {
+    val f = fraction.coerceIn(0f, 1f)
+    return if (completeBeforeElevation) {
+        (f / TransparentElevationStartFraction).coerceIn(0f, 1f)
+    } else {
+        f
+    }
+}
+
+/**
+ * Interpolates elevation between endpoints.
+ *
+ * When [delayForBackdrop] is true and [collapsedElevationPx] is un-elevated, elevation stays zero
+ * until [TransparentElevationStartFraction] (when the panel backdrop has reached full opacity) and
+ * then rises smoothly across the remaining 65% of the morph.
  */
 internal fun lerpElevationPx(
     collapsedElevationPx: Float,
     expandedElevationPx: Float,
-    collapsedHasFill: Boolean,
+    delayForBackdrop: Boolean,
     fraction: Float,
 ): Float {
     val f = fraction.coerceIn(0f, 1f)
-    val ramp = if (collapsedElevationPx <= 0f && !collapsedHasFill) {
-        progressPast(f, TransparentShadowStartFraction)
+    val ramp = if (delayForBackdrop && collapsedElevationPx <= 0f) {
+        progressPast(f, TransparentElevationStartFraction)
     } else {
         f
     }

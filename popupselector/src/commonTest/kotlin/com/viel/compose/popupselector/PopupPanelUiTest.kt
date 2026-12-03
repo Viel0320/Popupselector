@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -45,6 +47,7 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1214,6 +1217,30 @@ class PopupPanelUiTest : BaseComposeUiTest() {
         mainClock.advanceTimeBy(100)
         waitForIdle()
         assertEquals(LayoutDirection.Rtl, observed)
+    }
+
+    @Test
+    fun unclippedFadingPanelMaterialKeepsExactPanelBounds() = runComposeUiTest {
+        var expanded by mutableStateOf(false)
+        var materialSize: IntSize? = null
+        var densityValue = 1f
+        setContent {
+            densityValue = LocalDensity.current.density
+            PopupOverlayContainer {
+                TestSelector(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it },
+                    surface = PopupDefaults.surface(expandedCorner = 16.dp, clipShell = false) {
+                        Modifier.onSizeChanged { materialSize = it }
+                    },
+                    layout = PopupLayout(width = PopupWidth.Fixed(220.dp)),
+                )
+            }
+        }
+
+        openPanel()
+        val measured = assertNotNull(materialSize)
+        assertEquals(220f, measured.width / densityValue, 1f)
     }
 
     @Test

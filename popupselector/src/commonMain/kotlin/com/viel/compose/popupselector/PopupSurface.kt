@@ -19,9 +19,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 /**
  * Shell chrome for one endpoint (collapsed anchor or expanded panel) of a [PopupSurface].
@@ -194,9 +197,12 @@ internal fun PopupSurface.Panel(
         }
     }
 
-    val collapsedHasFill = collapsed.container.alpha > ContainerMinAlpha
-    val hasFill = collapsedHasFill || expanded.container.alpha > ContainerMinAlpha
+    val hasFill =
+        collapsed.container.alpha > ContainerMinAlpha || expanded.container.alpha > ContainerMinAlpha
     val hasElevation = collapsedElevationPx > 0f || expandedElevationPx > 0f
+    // Complete backdrop fade-in before hardware elevation starts so Android's opaque-occluder
+    // shadow cutout never bleeds through a transparent or translucent trigger surface.
+    val needsOpaqueHandoff = needsOpaqueElevationHandoff(collapsed, expanded, material)
     val shellLayerModifier = Modifier.graphicsLayer {
         alpha = if (visible()) 1f else 0f
         if (clipShell || hasElevation) {
@@ -204,7 +210,7 @@ internal fun PopupSurface.Panel(
                 shadowElevation = lerpElevationPx(
                     collapsedElevationPx = collapsedElevationPx,
                     expandedElevationPx = expandedElevationPx,
-                    collapsedHasFill = collapsedHasFill,
+                    delayForBackdrop = needsOpaqueHandoff,
                     fraction = fraction().coerceIn(0f, 1f),
                 )
             }
@@ -219,7 +225,7 @@ internal fun PopupSurface.Panel(
             drawMorphFill(
                 collapsed = collapsed.container,
                 expanded = expanded.container,
-                fraction = f,
+                fraction = backdropFadeProgress(f, completeBeforeElevation = needsOpaqueHandoff),
                 cornerPx = currentCornerPx(f),
             )
         }
@@ -251,27 +257,36 @@ internal fun PopupSurface.Panel(
 
     val materialModifier = material?.panel?.invoke(shapeProvider)
     val fadePanelMaterial = material != null && material.anchor == null && materialModifier != null
-
-    // Attach fill directly on the outer shell when no material is present to avoid an extra node;
-    // with a material, paint fill in a sibling above the material so layering matches Anchor.
-    val outerFillModifier = if (materialModifier == null) fillModifier else Modifier
+    // Keep non-fading materials (and any fill) directly on the outer shell so foreground passes
+    // (such as glass rim highlights and inner shadows) match Anchor's exact draw topology.
+    val outerMaterialModifier = if (materialModifier != null && !fadePanelMaterial) {
+        materialModifier
+    } else {
+        Modifier
+    }
+    val outerFillModifier = if (!fadePanelMaterial) fillModifier else Modifier
 
     Box(
         modifier = modifier
             .then(shellLayerModifier)
+            .then(outerMaterialModifier)
             .then(outerFillModifier)
             .then(borderModifier),
     ) {
-        if (materialModifier != null) {
-            val fadeModifier = if (fadePanelMaterial) {
-                Modifier.graphicsLayer { alpha = fraction().coerceIn(0f, 1f) }
+        if (fadePanelMaterial) {
+            val bleedPx = if (!clipShell) {
+                with(density) { UnclippedFadeBleed.toPx() }.roundToInt()
             } else {
-                Modifier
+                0
             }
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .then(fadeModifier)
+                    .fadingMaterialLayer(
+                        bleedPx = bleedPx,
+                        fraction = fraction,
+                        completeBeforeElevation = needsOpaqueHandoff,
+                    )
                     .then(materialModifier),
             )
             if (hasFill) {
@@ -300,8 +315,58 @@ internal fun PopupSurface.Panel(
     }
 }
 
+/** Extra canvas bleed around unclipped fading material layers so outer shadows are not clipped. */
+private val UnclippedFadeBleed: Dp = 48.dp
+
 private val UnspecifiedSizeProvider: () -> Size = { Size.Unspecified }
 private val AlwaysVisibleProvider: () -> Boolean = { true }
+
+/**
+ * Applies panel-only material alpha fade while expanding the intermediate offscreen layer by
+ * [bleedPx] when positive.
+ *
+ * Sub-1f `graphicsLayer` alpha allocates an offscreen buffer bounded by its coordinator size, which
+ * would otherwise clip unclipped outer shadows until `alpha == 1f`. Sandwiching `graphicsLayer`
+ * between inverse `Modifier.layout` wrappers expands only the alpha buffer while preserving exact
+ * panel bounds for the downstream material modifier without an extra `LayoutNode`.
+ */
+private fun Modifier.fadingMaterialLayer(
+    bleedPx: Int,
+    fraction: () -> Float,
+    completeBeforeElevation: Boolean,
+): Modifier {
+    if (bleedPx <= 0) {
+        return this.graphicsLayer {
+            alpha = backdropFadeProgress(
+                fraction = fraction(),
+                completeBeforeElevation = completeBeforeElevation,
+            )
+        }
+    }
+    return this
+        .layout { measurable, constraints ->
+            val expandedWidth = constraints.maxWidth + bleedPx * 2
+            val expandedHeight = constraints.maxHeight + bleedPx * 2
+            val placeable = measurable.measure(Constraints.fixed(expandedWidth, expandedHeight))
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                placeable.place(-bleedPx, -bleedPx)
+            }
+        }
+        .graphicsLayer {
+            alpha = backdropFadeProgress(
+                fraction = fraction(),
+                completeBeforeElevation = completeBeforeElevation,
+            )
+        }
+        .layout { measurable, constraints ->
+            val innerWidth = (constraints.maxWidth - bleedPx * 2).coerceAtLeast(0)
+            val innerHeight = (constraints.maxHeight - bleedPx * 2).coerceAtLeast(0)
+            val placeable = measurable.measure(Constraints.fixed(innerWidth, innerHeight))
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                placeable.place(bleedPx, bleedPx)
+            }
+        }
+}
 
 /** Resolves the interpolated corner radius after clamping both endpoints to their actual bounds. */
 internal fun resolvedMorphCornerPx(

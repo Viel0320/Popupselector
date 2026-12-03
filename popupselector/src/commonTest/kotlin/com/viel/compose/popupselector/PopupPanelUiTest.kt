@@ -24,7 +24,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
@@ -760,13 +763,17 @@ class PopupPanelUiTest : BaseComposeUiTest() {
     @Test
     fun dismissingPanelRestoresFocusToAnchor() = runComposeUiTest {
         var expanded by mutableStateOf(false)
+        var inputModeManager: InputModeManager? = null
         setContent {
+            inputModeManager = LocalInputModeManager.current
             PopupOverlayContainer {
                 TestSelector(expanded, { expanded = it }, selectedIndex = 0)
             }
         }
 
         openPanel()
+        // Exit Android touch mode as a hardware keyboard press does so clickable accepts focus.
+        runOnIdle { assertNotNull(inputModeManager).requestInputMode(InputMode.Keyboard) }
         onNodeWithTag(anchorTag).performKeyInput { pressKey(Key.Escape) }
         settle()
         assertFalse(expanded)

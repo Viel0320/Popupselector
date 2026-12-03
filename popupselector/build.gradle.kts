@@ -19,7 +19,12 @@ kotlin {
     android {
 
         namespace = "com.viel.compose.popupselector"
-        compileSdk = 37
+        // Compose 1.13 AAR metadata requires compileSdk 37.1 or later.
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 2
+            }
+        }
         minSdk = 24
         withHostTest {
             isIncludeAndroidResources = true
